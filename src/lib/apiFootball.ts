@@ -22,7 +22,13 @@ async function fetchAPI(endpoint: string) {
 
 export async function searchTeams(query: string) {
   const data = await fetchAPI(`/teams?search=${encodeURIComponent(query)}`);
-  return data.response || [];
+  const teams = data.response || [];
+  // Filtrer les équipes réserves (II, B, U19, U23, Youth, etc.)
+  const excludedTerms = ["II", "B", "U19", "U23", "U18", "Youth", "Academy", "Reserve"];
+  return teams.filter((r: any) => {
+    const name = r.team?.name || "";
+    return !excludedTerms.some(term => name.includes(term));
+  });
 }
 
 export async function getTeamStats(teamId: number, season: number, leagueId: number) {
