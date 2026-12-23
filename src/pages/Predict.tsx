@@ -759,7 +759,17 @@ export default function Predict() {
               <h2 className="text-xl font-bold">Résultats de l'analyse</h2>
               <Badge variant="outline">Confiance: {prediction.confidenceScore}%</Badge>
             </div>
-
+{prediction.warnings && prediction.warnings.length > 0 && (
+  <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-1">
+    <div className="font-medium text-amber-800 text-sm flex items-center gap-2">
+      <AlertTriangle className="w-4 h-4" />
+      Avertissements
+    </div>
+    {prediction.warnings.map((w, i) => (
+      <p key={i} className="text-sm text-amber-700">• {w}</p>
+    ))}
+  </div>
+)}
             <Card>
               <CardHeader><CardTitle className="text-lg">1X2 - Résultat final</CardTitle></CardHeader>
               <CardContent>
