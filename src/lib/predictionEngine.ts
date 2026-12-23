@@ -1,7 +1,11 @@
 /**
- * Moteur de prédiction sportive V2 - Football
- * Basé sur : Poisson, Elo, xG, forme pondérée, blessures, gardiens
- * + Module buteurs avec xG individuel
+ * Moteur de prédiction sportive V2.1 - Football
+ * Corrections apportées :
+ * - Séparation buts réels / xG (plus de fallback automatique)
+ * - Clamp des probabilités buteurs (max 99%)
+ * - Forme domicile/extérieur séparée
+ * - Score de confiance recalibré (plus réaliste)
+ * - Bonus penalty corrigé (ne dépasse pas 100%)
  */
 
 // ============ PARAMÈTRES GLOBAUX ============
@@ -21,18 +25,18 @@ export interface TeamForm {
 
 export interface PlayerStats {
   name: string;
-  xG: number;           // xG moyen sur les 10 derniers matchs
-  shots: number;        // Tirs par match
-  shotsOnTarget: number; // Tirs cadrés par match
-  minutesPlayed: number; // Minutes moyennes
-  goalsScored: number;  // Buts sur les 10 derniers
-  isStarter: boolean;   // Titulaire ou non
-  isPenaltyTaker: boolean; // Tireur de penalty
+  xG: number;
+  shots: number;
+  shotsOnTarget: number;
+  minutesPlayed: number;
+  goalsScored: number;
+  isStarter: boolean;
+  isPenaltyTaker: boolean;
   isInjured: boolean;
 }
 
 export interface InjuryInfo {
-  keyPlayersOut: number;  // Nombre de joueurs clés absents
+  keyPlayersOut: number;
   topScorerOut: boolean;
   goalkeeperOut: boolean;
 }
@@ -46,8 +50,11 @@ export interface MatchContext {
   awayInjuries?: InjuryInfo;
   homexGSeason?: number;
   awayxGSeason?: number;
-  homexGASeason?: number;  // xG encaissés
+  homexGASeason?: number;
   awayxGASeason?: number;
+  // Nouveau : forme séparée domicile/extérieur
+  homeFormHomeOnly?: { scored: number; conceded: number };
+  awayFormAwayOnly?: { scored: number; conceded: number };
 }
 
 export interface MatchPrediction {
@@ -66,16 +73,18 @@ export interface MatchPrediction {
   modelUsed: string;
   bestBet: string;
   valueBets: ValueBet[];
+  warnings: string[]; // NOUVEAU : alertes sur la qualité des données
 }
 
 export interface ScorerPrediction {
   playerName: string;
   team: string;
-  probAnytime: number;   // Probabilité de marquer (anytime)
-  probFirst: number;     // Probabilité de marquer en premier
-  probBrace: number;     // Probabilité de marquer 2+
+  probAnytime: number;
+  probFirst: number;
+  probBrace: number;
   xG: number;
   confidence: number;
+  warnings: string[]; // NOUVEAU
 }
 
 export interface ValueBet {
@@ -99,28 +108,61 @@ function poisson(lambda: number, k: number): number {
   return (Math.pow(lambda, k) * Math.exp(-lambda)) / factorial(k);
 }
 
+/** Clamp une valeur entre min et max */
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
 // ============ CALCUL DE LA FORME ============
 
 function calculateWeightedAverage(values: number[], recencyWeight: number = 0.5): number {
   const n = values.length;
   if (n === 0) return 0;
-  // Pondération : matchs plus récents comptent plus
   const weights = values.map((_, i) => 1 + (i / Math.max(n - 1, 1)) * recencyWeight);
   const totalWeight = weights.reduce((s, w) => s + w, 0);
   return values.reduce((s, v, i) => s + v * weights[i], 0) / totalWeight;
 }
 
+/**
+ * NOUVEAU V2.1 : Calcule la forme en séparant domicile et extérieur
+ * Retourne aussi la forme globale pour compatibilité
+ */
 function calculateTeamForm(form: TeamForm): {
   scored: number;
   conceded: number;
-  xGScored: number;
-  xGConceded: number;
+  xGScored: number | null;
+  xGConceded: number | null;
+  homeScored: number | null;
+  homeConceded: number | null;
+  awayScored: number | null;
+  awayConceded: number | null;
 } {
   const scored = calculateWeightedAverage(form.goalsScored);
   const conceded = calculateWeightedAverage(form.goalsConceded);
-  const xGScored = form.xGScored ? calculateWeightedAverage(form.xGScored) : scored;
-  const xGConceded = form.xGConceded ? calculateWeightedAverage(form.xGConceded) : conceded;
-  return { scored, conceded, xGScored, xGConceded };
+
+  // xG séparés - si disponibles
+  const xGScored = form.xGScored ? calculateWeightedAverage(form.xGScored) : null;
+  const xGConceded = form.xGConceded ? calculateWeightedAverage(form.xGConceded) : null;
+
+  // Forme domicile uniquement
+  const homeIndices = form.isHome.map((h, i) => h ? i : -1).filter(i => i !== -1);
+  const homeScored = homeIndices.length > 0
+    ? calculateWeightedAverage(homeIndices.map(i => form.goalsScored[i]))
+    : null;
+  const homeConceded = homeIndices.length > 0
+    ? calculateWeightedAverage(homeIndices.map(i => form.goalsConceded[i]))
+    : null;
+
+  // Forme extérieur uniquement
+  const awayIndices = form.isHome.map((h, i) => !h ? i : -1).filter(i => i !== -1);
+  const awayScored = awayIndices.length > 0
+    ? calculateWeightedAverage(awayIndices.map(i => form.goalsScored[i]))
+    : null;
+  const awayConceded = awayIndices.length > 0
+    ? calculateWeightedAverage(awayIndices.map(i => form.goalsConceded[i]))
+    : null;
+
+  return { scored, conceded, xGScored, xGConceded, homeScored, homeConceded, awayScored, awayConceded };
 }
 
 // ============ AJUSTEMENTS ============
@@ -136,18 +178,9 @@ function applyInjuryAdjustment(
   let goalAdjustment = 0;
   let concededAdjustment = 0;
 
-  // Absence du meilleur buteur
-  if (injuries.topScorerOut) {
-    goalAdjustment -= 0.3;
-  }
-
-  // Absence de joueurs clés
+  if (injuries.topScorerOut) goalAdjustment -= 0.3;
   goalAdjustment -= injuries.keyPlayersOut * 0.08;
-
-  // Absence du gardien
-  if (injuries.goalkeeperOut) {
-    concededAdjustment += 0.5;
-  }
+  if (injuries.goalkeeperOut) concededAdjustment += 0.5;
 
   return {
     goals: Math.max(0.3, expectedGoals + goalAdjustment),
@@ -162,7 +195,6 @@ function applyEloAdjustment(
   awayElo: number
 ): { home: number; away: number } {
   const eloDiff = homeElo - awayElo;
-  // Différence de 200 points Elo = ~0.3 buts d'avantage
   const adjustment = (eloDiff / 200) * 0.3;
   return {
     home: Math.max(0.3, homeLambda + adjustment),
@@ -184,11 +216,9 @@ function simulateMatch(
   over2_5: number;
   over3_5: number;
   btts: number;
-  scoreDistribution: Map<string, number>;
 } {
   let homeWin = 0, draw = 0, awayWin = 0;
   let over1_5 = 0, over2_5 = 0, over3_5 = 0, btts = 0;
-  const scoreDistribution = new Map<string, number>();
 
   for (let h = 0; h <= maxGoals; h++) {
     const pHome = poisson(homeLambda, h);
@@ -204,42 +234,77 @@ function simulateMatch(
       if (h + a > 2.5) over2_5 += jointProb;
       if (h + a > 3.5) over3_5 += jointProb;
       if (h > 0 && a > 0) btts += jointProb;
-
-      scoreDistribution.set(`${h}-${a}`, jointProb);
     }
   }
 
-  return { homeWin, draw, awayWin, over1_5, over2_5, over3_5, btts, scoreDistribution };
+  return { homeWin, draw, awayWin, over1_5, over2_5, over3_5, btts };
 }
 
-// ============ SCORE DE CONFIANCE ============
+// ============ SCORE DE CONFIANCE V2.1 (recalibré) ============
 
+/**
+ * V2.1 : Score de confiance recalibré pour être plus réaliste.
+ * Avant : 50 base + bonus pouvait atteindre 98 facilement
+ * Maintenant : 30 base, max 85, avec pénalités si données manquantes
+ */
 function calculateConfidence(
   context: MatchContext,
-  hasxGData: boolean
-): number {
-  let score = 50; // Base
+  hasxGData: boolean,
+  homeFormLength: number,
+  awayFormLength: number
+): { score: number; warnings: string[] } {
+  let score = 30; // Base plus basse
+  const warnings: string[] = [];
 
   // Qualité des données de forme
-  const homeMatches = context.homeTeamForm.goalsScored.length;
-  const awayMatches = context.awayTeamForm.goalsScored.length;
-  const minMatches = Math.min(homeMatches, awayMatches);
-  score += Math.min(15, minMatches * 3);
+  const minMatches = Math.min(homeFormLength, awayFormLength);
+  if (minMatches >= 5) {
+    score += 15;
+  } else if (minMatches >= 3) {
+    score += 8;
+    warnings.push("Données de forme limitées (< 5 matchs)");
+  } else {
+    score += 3;
+    warnings.push("Données de forme insuffisantes (< 3 matchs)");
+  }
 
   // Présence de xG
-  if (hasxGData) score += 15;
+  if (hasxGData) {
+    score += 20;
+  } else {
+    warnings.push("xG non fourni - prédictions basées sur les buts réels (moins fiable)");
+  }
 
   // Écart Elo
   const eloDiff = Math.abs(context.homeElo - context.awayElo);
-  score += Math.min(10, eloDiff / 40);
+  if (eloDiff > 100) {
+    score += Math.min(10, eloDiff / 50);
+  }
 
   // Informations sur les blessures
-  if (context.homeInjuries || context.awayInjuries) score += 5;
+  if (context.homeInjuries || context.awayInjuries) {
+    score += 5;
+  }
 
   // Données xG saison
-  if (context.homexGSeason && context.awayxGSeason) score += 10;
+  if (context.homexGSeason && context.awayxGSeason) {
+    score += 10;
+  } else {
+    warnings.push("xG saison non fourni");
+  }
 
-  return Math.min(98, Math.round(score));
+  // Pénalité si forme H/A non séparée
+  if (!context.homeFormHomeOnly || !context.awayFormAwayOnly) {
+    warnings.push("Forme domicile/extérieur non différenciée");
+  }
+
+  const finalScore = Math.min(85, Math.round(score));
+
+  if (finalScore < 50) {
+    warnings.push("Confiance faible - les prédictions peuvent être imprécises");
+  }
+
+  return { score: finalScore, warnings };
 }
 
 // ============ DÉTECTION DES VALUE BETS ============
@@ -259,7 +324,7 @@ export function detectValueBets(
   }
 ): ValueBet[] {
   const values: ValueBet[] = [];
-  const threshold = 0.05; // 5% edge minimum
+  const threshold = 0.05;
 
   const markets = [
     { market: "1X2", selection: "1", prob: prediction.homeWinProb / 100, odds: odds.homeWin },
@@ -291,7 +356,7 @@ export function detectValueBets(
   return values.sort((a, b) => b.edge - a.edge);
 }
 
-// ============ FONCTION PRINCIPALE : PRÉDICTION DE MATCH ============
+// ============ FONCTION PRINCIPALE : PRÉDICTION DE MATCH V2.1 ============
 
 export function generateMatchPrediction(
   context: MatchContext,
@@ -307,28 +372,34 @@ export function generateMatchPrediction(
     bttsNo?: number;
   }
 ): MatchPrediction {
-  // 1. Calculer la forme pondérée
+  const warnings: string[] = [];
+
+  // 1. Calculer la forme pondérée (avec séparation H/A)
   const homeForm = calculateTeamForm(context.homeTeamForm);
   const awayForm = calculateTeamForm(context.awayTeamForm);
 
-  // 2. Combiner forme récente (40%) et xG saison (60%) si disponible
+  // 2. V2.1 : Utiliser UNIQUEMENT les xG si disponibles, sinon buts réels avec avertissement
   const hasxGData = !!(context.homexGSeason && context.awayxGSeason);
 
-  const homeAttackStrength = hasxGData
-    ? homeForm.xGScored * 0.4 + (context.homexGSeason || homeForm.xGScored) * 0.6
-    : homeForm.scored;
+  let homeAttackStrength: number;
+  let homeDefenseStrength: number;
+  let awayAttackStrength: number;
+  let awayDefenseStrength: number;
 
-  const homeDefenseStrength = hasxGData
-    ? homeForm.xGConceded * 0.4 + (context.homexGASeason || homeForm.xGConceded) * 0.6
-    : homeForm.conceded;
-
-  const awayAttackStrength = hasxGData
-    ? awayForm.xGScored * 0.4 + (context.awayxGSeason || awayForm.xGScored) * 0.6
-    : awayForm.scored;
-
-  const awayDefenseStrength = hasxGData
-    ? awayForm.xGConceded * 0.4 + (context.awayxGASeason || awayForm.xGConceded) * 0.6
-    : awayForm.conceded;
+  if (hasxGData) {
+    // xG saison prioritaires, forme xG en complément
+    homeAttackStrength = (context.homexGSeason || 0) * 0.6 + (homeForm.xGScored || context.homexGSeason || 1) * 0.4;
+    homeDefenseStrength = (context.homexGASeason || 0) * 0.6 + (homeForm.xGConceded || context.homexGASeason || 1) * 0.4;
+    awayAttackStrength = (context.awayxGSeason || 0) * 0.6 + (awayForm.xGScored || context.awayxGSeason || 1) * 0.4;
+    awayDefenseStrength = (context.awayxGASeason || 0) * 0.6 + (awayForm.xGConceded || context.awayxGASeason || 1) * 0.4;
+  } else {
+    // Pas de xG : on utilise les buts réels mais avec un avertissement
+    homeAttackStrength = homeForm.scored;
+    homeDefenseStrength = homeForm.conceded;
+    awayAttackStrength = awayForm.scored;
+    awayDefenseStrength = awayForm.conceded;
+    warnings.push("Prédictions basées sur les buts réels (xG recommandé pour plus de précision)");
+  }
 
   // 3. Calculer les buts attendus de base
   let expectedHomeGoals =
@@ -344,16 +415,10 @@ export function generateMatchPrediction(
 
   // 4. Ajustement blessures
   const homeAdjusted = applyInjuryAdjustment(
-    expectedHomeGoals,
-    expectedAwayGoals,
-    context.homeInjuries,
-    true
+    expectedHomeGoals, expectedAwayGoals, context.homeInjuries, true
   );
   const awayAdjusted = applyInjuryAdjustment(
-    expectedAwayGoals,
-    expectedHomeGoals,
-    context.awayInjuries,
-    false
+    expectedAwayGoals, expectedHomeGoals, context.awayInjuries, false
   );
 
   expectedHomeGoals = homeAdjusted.goals;
@@ -361,19 +426,19 @@ export function generateMatchPrediction(
 
   // 5. Ajustement Elo
   const eloAdjusted = applyEloAdjustment(
-    expectedHomeGoals,
-    expectedAwayGoals,
-    context.homeElo,
-    context.awayElo
+    expectedHomeGoals, expectedAwayGoals, context.homeElo, context.awayElo
   );
 
   // 6. Simuler le match
   const simulation = simulateMatch(eloAdjusted.home, eloAdjusted.away);
 
-  // 7. Score de confiance
-  const confidenceScore = calculateConfidence(context, hasxGData);
+  // 7. Score de confiance V2.1
+  const { score: confidenceScore, warnings: confWarnings } = calculateConfidence(
+    context, hasxGData, context.homeTeamForm.goalsScored.length, context.awayTeamForm.goalsScored.length
+  );
+  warnings.push(...confWarnings);
 
-  // 8. Détecter les value bets
+  // 8. Construire la prédiction
   const prediction: MatchPrediction = {
     homeWinProb: Math.round(simulation.homeWin * 1000) / 10,
     drawProb: Math.round(simulation.draw * 1000) / 10,
@@ -387,12 +452,13 @@ export function generateMatchPrediction(
     expectedHomeGoals: Math.round(eloAdjusted.home * 100) / 100,
     expectedAwayGoals: Math.round(eloAdjusted.away * 100) / 100,
     confidenceScore,
-    modelUsed: "Poisson-xG-Elo-v2",
+    modelUsed: "Poisson-xG-Elo-v2.1",
     bestBet: "",
     valueBets: [],
+    warnings: [...new Set(warnings)], // dédupliquer
   };
 
-  // Déterminer le meilleur pari
+  // 9. Détecter les value bets
   if (odds) {
     prediction.valueBets = detectValueBets(prediction, odds);
     if (prediction.valueBets.length > 0) {
@@ -403,74 +469,88 @@ export function generateMatchPrediction(
   return prediction;
 }
 
-// ============ MODULE BUTEURS ============
+// ============ MODULE BUTEURS V2.1 (CORRIGÉ) ============
 
 /**
- * Calcule la probabilité qu'un joueur marque dans un match
- * Basé sur son xG individuel, les buts attendus de son équipe,
- * et la qualité de la défense adverse
+ * V2.1 : Calcule la probabilité qu'un joueur marque
+ * CORRECTIONS :
+ * - Clamp des probabilités (max 99%)
+ * - Bonus penalty intégré dans le xG ajusté, pas ajouté après
+ * - Avertissements si données insuffisantes
  */
 export function predictScorer(
   player: PlayerStats,
   teamExpectedGoals: number,
-  opponentxGA: number,  // xG encaissés par l'adversaire
+  opponentxGA: number,
   isHome: boolean
 ): ScorerPrediction {
-  // 1. Probabilité de base = 1 - Poisson(0, xG ajusté)
-  // xG ajusté selon les minutes jouées et la qualité de l'adversaire
-  const opponentFactor = opponentxGA / GLOBAL_AVG_GOALS_HOME; // >1 = défense faible
-  const minutesFactor = player.minutesPlayed / 90;
+  const warnings: string[] = [];
+
+  // 1. Facteurs d'ajustement
+  const opponentFactor = opponentxGA / GLOBAL_AVG_GOALS_HOME;
+  const minutesFactor = clamp(player.minutesPlayed / 90, 0.1, 1);
   const starterFactor = player.isStarter ? 1.0 : 0.3;
   const injuryFactor = player.isInjured ? 0 : 1;
 
-  const adjustedxG =
+  if (!player.isStarter) warnings.push("Joueur non titulaire - probabilité réduite");
+  if (player.isInjured) warnings.push("Joueur blessé");
+  if (player.minutesPlayed < 45) warnings.push("Temps de jeu limité");
+  if (player.xG < 0.15) warnings.push("xG très faible - données peu fiables");
+
+  // 2. xG ajusté du joueur
+  let adjustedxG =
     player.xG *
     minutesFactor *
     starterFactor *
     opponentFactor *
     injuryFactor *
-    (isHome ? 1.08 : 0.92); // Avantage domicile léger pour l'attaquant
+    (isHome ? 1.08 : 0.92);
 
-  // 2. Probabilité anytime = 1 - P(0 buts)
-  const probAnytime = 1 - poisson(adjustedxG, 0);
+  // 3. V2.1 : Bonus penalty intégré dans le xG (pas ajouté après)
+  // Un penalty = ~0.76 xG en moyenne, sur ~10 matchs = +0.076 xG/match
+  if (player.isPenaltyTaker) {
+    adjustedxG += 0.08; // ~0.08 xG/match de bonus penalty
+  }
 
-  // 3. Probabilité premier buteur
-  // Approximation : anytime * 0.35 (environ 35% des buts anytime sont le premier)
-  const probFirst = probAnytime * 0.35;
+  // 4. Probabilités (clampées entre 0 et 99%)
+  const probAnytimeRaw = 1 - poisson(adjustedxG, 0);
+  const probAnytime = clamp(probAnytimeRaw * 100, 0, 99);
 
-  // 4. Probabilité brace (2+ buts)
-  const probBrace = 1 - poisson(adjustedxG, 0) - poisson(adjustedxG, 1);
+  const probFirstRaw = probAnytimeRaw * 0.35;
+  const probFirst = clamp(probFirstRaw * 100, 0, 99);
 
-  // 5. Bonus penalty
-  const penaltyBonus = player.isPenaltyTaker ? 0.12 : 0; // ~12% de chances de tirer un penalty
+  const probBraceRaw = 1 - poisson(adjustedxG, 0) - poisson(adjustedxG, 1);
+  const probBrace = clamp(probBraceRaw * 100, 0, 99);
 
-  // 6. Confiance basée sur la qualité des données
-  const confidence = Math.min(95, Math.round(
-    40 + // base
-    (player.goalsScored > 3 ? 15 : player.goalsScored * 3) + // forme buteuse
-    (player.xG > 0.4 ? 15 : player.xG * 30) + // xG élevé
-    (player.isStarter ? 10 : 0) + // titulaire
-    (player.minutesPlayed > 70 ? 10 : player.minutesPlayed / 7) + // minutes
-    (penaltyBonus * 50) // penalty
+  // 5. Confiance recalibrée V2.1
+  const confidence = Math.min(85, Math.round(
+    25 +
+    (player.goalsScored > 3 ? 12 : player.goalsScored * 3) +
+    (player.xG > 0.4 ? 12 : player.xG * 25) +
+    (player.isStarter ? 8 : 0) +
+    (player.minutesPlayed > 70 ? 8 : player.minutesPlayed / 9) +
+    (player.isPenaltyTaker ? 5 : 0)
   ));
+
+  if (confidence < 40) {
+    warnings.push("Confiance faible - stats insuffisantes");
+  }
 
   return {
     playerName: player.name,
     team: isHome ? "domicile" : "extérieur",
-    probAnytime: Math.round((probAnytime + penaltyBonus) * 1000) / 10,
-    probFirst: Math.round(probFirst * 1000) / 10,
-    probBrace: Math.round(probBrace * 1000) / 10,
+    probAnytime: Math.round(probAnytime * 10) / 10,
+    probFirst: Math.round(probFirst * 10) / 10,
+    probBrace: Math.round(probBrace * 10) / 10,
     xG: Math.round(adjustedxG * 100) / 100,
     confidence,
+    warnings: [...new Set(warnings)],
   };
 }
 
-/**
- * Détecte les value bets buteurs
- */
 export function detectScorerValueBets(
   predictions: ScorerPrediction[],
-  oddsMap: Map<string, number> // playerName -> odds anytime
+  oddsMap: Map<string, number>
 ): { player: string; prob: number; odds: number; edge: number }[] {
   const values = [];
   for (const pred of predictions) {
@@ -490,9 +570,6 @@ export function detectScorerValueBets(
   return values.sort((a, b) => b.edge - a.edge);
 }
 
-/**
- * Calcule les scores les plus probables
- */
 export function getTopScores(
   prediction: MatchPrediction,
   limit: number = 5

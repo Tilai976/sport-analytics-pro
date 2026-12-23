@@ -1,941 +1,766 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/Card";
-import { Button } from "../components/ui/Button";
-import { Input } from "../components/ui/Input";
-import { Badge } from "../components/ui/Badge";
-import { Progress } from "../components/ui/Progress";
 import {
   generateMatchPrediction,
   predictScorer,
   getTopScores,
   type MatchContext,
   type PlayerStats,
-  type MatchPrediction,
   type ScorerPrediction,
 } from "../lib/predictionEngine";
+import { autoImportMatch, isApiKeyConfigured, LEAGUE_NAMES } from "../services/apiFootball";
+import { Button } from "../components/ui/Button";
+import { Input } from "../components/ui/Input";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/Card";
+import { Badge } from "../components/ui/Badge";
+import { Progress } from "../components/ui/Progress";
 import {
-  searchTeams,
-  getTeamForm,
-  getTeamStats,
-  getTeamPlayers,
-  POPULAR_LEAGUES,
-  getCurrentSeason,
-} from "../lib/apiFootball";
-import {
-  ArrowLeft, Target, Users, Calculator, TrendingUp, AlertTriangle,
-  ChevronDown, ChevronUp, Save, CheckCircle2, Search, Loader2, Zap
+  Calculator, TrendingUp, Target, Shield, Users, ArrowLeft,
+  Zap, Trophy, Download, Loader2, AlertCircle
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { supabase } from "../lib/supabase";
-import { useAuth } from "../contexts/AuthContext";
 
-type TabType = "match" | "scorers";
+interface OddsInput {
+  homeWin: string; draw: string; awayWin: string;
+  over1_5: string; over2_5: string; over3_5: string;
+  under2_5: string; bttsYes: string; bttsNo: string;
+}
+
+const defaultOdds: OddsInput = {
+  homeWin: "", draw: "", awayWin: "",
+  over1_5: "", over2_5: "", over3_5: "",
+  under2_5: "", bttsYes: "", bttsNo: "",
+};
 
 export default function Predict() {
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get("tab") === "scorers" ? "scorers" : "match";
-  const [activeTab, setActiveTab] = useState<TabType>(initialTab);
+  const [activeTab, setActiveTab] = useState<"match" | "scorers">(initialTab as any);
 
+  // --- MATCH FORM ---
   const [homeTeam, setHomeTeam] = useState("");
   const [awayTeam, setAwayTeam] = useState("");
+  const [selectedLeague, setSelectedLeague] = useState(LEAGUE_NAMES[0]);
   const [homeElo, setHomeElo] = useState("1500");
   const [awayElo, setAwayElo] = useState("1500");
-
-  const [homeGoalsScored, setHomeGoalsScored] = useState("2,1,3,0,2");
-  const [homeGoalsConceded, setHomeGoalsConceded] = useState("1,0,1,2,1");
-  const [awayGoalsScored, setAwayGoalsScored] = useState("1,2,0,1,1");
-  const [awayGoalsConceded, setAwayGoalsConceded] = useState("2,1,1,0,2");
-
-  const [homexG, setHomexG] = useState("1.6");
-  const [awayxG, setAwayxG] = useState("1.3");
-  const [homexGA, setHomexGA] = useState("1.2");
-  const [awayxGA, setAwayxGA] = useState("1.4");
-
-  const [oddsHome, setOddsHome] = useState("");
-  const [oddsDraw, setOddsDraw] = useState("");
-  const [oddsAway, setOddsAway] = useState("");
-  const [oddsOver25, setOddsOver25] = useState("");
-  const [oddsUnder25, setOddsUnder25] = useState("");
-  const [oddsBttsYes, setOddsBttsYes] = useState("");
-
-  const [homeKeyOut, setHomeKeyOut] = useState("0");
-  const [homeTopScorerOut, setHomeTopScorerOut] = useState(false);
-  const [homeGkOut, setHomeGkOut] = useState(false);
-  const [awayKeyOut, setAwayKeyOut] = useState("0");
-  const [awayTopScorerOut, setAwayTopScorerOut] = useState(false);
-  const [awayGkOut, setAwayGkOut] = useState(false);
-
-  const [homeScorers, setHomeScorers] = useState<PlayerStats[]>([
-    { name: "", xG: 0, shots: 0, shotsOnTarget: 0, minutesPlayed: 0, goalsScored: 0, isStarter: true, isPenaltyTaker: false, isInjured: false },
-  ]);
-  const [awayScorers, setAwayScorers] = useState<PlayerStats[]>([
-    { name: "", xG: 0, shots: 0, shotsOnTarget: 0, minutesPlayed: 0, goalsScored: 0, isStarter: true, isPenaltyTaker: false, isInjured: false },
-  ]);
-
-  const [prediction, setPrediction] = useState<MatchPrediction | null>(null);
-  const [scorerPredictions, setScorerPredictions] = useState<ScorerPrediction[]>([]);
-  const [topScores, setTopScores] = useState<{ score: string; prob: number }[]>([]);
+  const [homeGoals, setHomeGoals] = useState("");
+  const [awayGoals, setAwayGoals] = useState("");
+  const [homeConceded, setHomeConceded] = useState("");
+  const [awayConceded, setAwayConceded] = useState("");
+  const [homexG, setHomexG] = useState("");
+  const [awayxG, setAwayxG] = useState("");
+  const [homexGA, setHomexGA] = useState("");
+  const [awayxGA, setAwayxGA] = useState("");
+  const [homeInjuries, setHomeInjuries] = useState({ keyOut: "0", topScorerOut: false, gkOut: false });
+  const [awayInjuries, setAwayInjuries] = useState({ keyOut: "0", topScorerOut: false, gkOut: false });
+  const [odds, setOdds] = useState<OddsInput>({ ...defaultOdds });
+  const [prediction, setPrediction] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const [apiLoading, setApiLoading] = useState(false);
-  const [apiError, setApiError] = useState("");
-  const [leagueId, setLeagueId] = useState<number>(61);
-  const [homeQuery, setHomeQuery] = useState("");
-  const [awayQuery, setAwayQuery] = useState("");
-  const [homeResults, setHomeResults] = useState<any[]>([]);
-  const [awayResults, setAwayResults] = useState<any[]>([]);
-  const [selectedHome, setSelectedHome] = useState<any>(null);
-  const [selectedAway, setSelectedAway] = useState<any>(null);
+  // --- AUTO IMPORT ---
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [importSuccess, setImportSuccess] = useState("");
 
-  const { user } = useAuth();
-  const season = getCurrentSeason();
+  // --- SCORER FORM ---
+  const [homePlayers, setHomePlayers] = useState<PlayerStats[]>([]);
+  const [awayPlayers, setAwayPlayers] = useState<PlayerStats[]>([]);
+  const [scorerPredictions, setScorerPredictions] = useState<ScorerPrediction[]>([]);
+  const [showScorerResults, setShowScorerResults] = useState(false);
 
-  const parseArray = (str: string): number[] =>
-    str.split(",").map((s) => parseFloat(s.trim())).filter((n) => !isNaN(n));
+  const parseList = (s: string) => s.split(",").map((v) => parseFloat(v.trim())).filter((v) => !isNaN(v));
 
-  const searchHomeTeam = async () => {
-    if (!homeQuery.trim()) return;
-    setApiError("");
-    try {
-      const teams = await searchTeams(homeQuery);
-      setHomeResults(teams.map((r: any) => r.team));
-    } catch (e: any) {
-      setApiError(e.message);
+  const handleAutoImport = async () => {
+    if (!homeTeam || !awayTeam) {
+      setImportError("Renseigne les deux équipes avant d'importer");
+      return;
     }
-  };
-
-  const searchAwayTeam = async () => {
-    if (!awayQuery.trim()) return;
-    setApiError("");
+    setImporting(true);
+    setImportError("");
+    setImportSuccess("");
     try {
-      const teams = await searchTeams(awayQuery);
-      setAwayResults(teams.map((r: any) => r.team));
-    } catch (e: any) {
-      setApiError(e.message);
-    }
-  };
+      const result = await autoImportMatch(selectedLeague, homeTeam, awayTeam);
 
-  const loadMatchData = async () => {
-    if (!selectedHome || !selectedAway) return;
-    setApiLoading(true);
-    setApiError("");
+      // Remplir la forme
+      setHomeGoals(result.homeStats.form.goalsScored.join(","));
+      setHomeConceded(result.homeStats.form.goalsConceded.join(","));
+      setAwayGoals(result.awayStats.form.goalsScored.join(","));
+      setAwayConceded(result.awayStats.form.goalsConceded.join(","));
+      setHomeElo(String(result.homeStats.elo));
+      setAwayElo(String(result.awayStats.elo));
 
-    try {
-      const [homeForm, awayForm, homeStats, awayStats, homePlayers, awayPlayers] =
-        await Promise.all([
-          getTeamForm(selectedHome.id, 5),
-          getTeamForm(selectedAway.id, 5),
-          getTeamStats(selectedHome.id, season, leagueId),
-          getTeamStats(selectedAway.id, season, leagueId),
-          getTeamPlayers(selectedHome.id, season),
-          getTeamPlayers(selectedAway.id, season),
-        ]);
+      // Remplir xG saison
+      if (result.homeStats.xGSeason) setHomexG(String(result.homeStats.xGSeason));
+      if (result.homeStats.xGASeason) setHomexGA(String(result.homeStats.xGASeason));
+      if (result.awayStats.xGSeason) setAwayxG(String(result.awayStats.xGSeason));
+      if (result.awayStats.xGASeason) setAwayxGA(String(result.awayStats.xGASeason));
 
-      setHomeTeam(selectedHome.name);
-      setAwayTeam(selectedAway.name);
-      setHomeGoalsScored(homeForm.goalsScored.join(","));
-      setHomeGoalsConceded(homeForm.goalsConceded.join(","));
-      setAwayGoalsScored(awayForm.goalsScored.join(","));
-      setAwayGoalsConceded(awayForm.goalsConceded.join(","));
+      // Remplir les joueurs
+      setHomePlayers(result.homePlayers.map(p => ({ ...p })));
+      setAwayPlayers(result.awayPlayers.map(p => ({ ...p })));
 
-      if (homeStats?.goals?.for?.average?.home) {
-        setHomexG(homeStats.goals.for.average.home);
-        setHomexGA(homeStats.goals.against.average.home);
-      }
-      if (awayStats?.goals?.for?.average?.away) {
-        setAwayxG(awayStats.goals.for.average.away);
-        setAwayxGA(awayStats.goals.against.average.away);
-      }
-
-      const homeScorersList = homePlayers
-        ?.filter((p: any) => ["F", "M"].includes(p.player?.position?.[0]))
-        ?.slice(0, 5)
-        ?.map((p: any) => ({
-          name: p.player.name,
-          xG: p.statistics?.[0]?.goals?.total
-            ? p.statistics[0].goals.total / Math.max(p.statistics[0].games?.appearences || 1, 1)
-            : 0.2,
-          shots: p.statistics?.[0]?.shots?.total || 0,
-          shotsOnTarget: p.statistics?.[0]?.shots?.on || 0,
-          minutesPlayed: p.statistics?.[0]?.games?.minutes || 0,
-          goalsScored: p.statistics?.[0]?.goals?.total || 0,
-          isStarter: (p.statistics?.[0]?.games?.lineups || 0) > 5,
-          isPenaltyTaker: false,
-          isInjured: false,
-        })) || [];
-
-      const awayScorersList = awayPlayers
-        ?.filter((p: any) => ["F", "M"].includes(p.player?.position?.[0]))
-        ?.slice(0, 5)
-        ?.map((p: any) => ({
-          name: p.player.name,
-          xG: p.statistics?.[0]?.goals?.total
-            ? p.statistics[0].goals.total / Math.max(p.statistics[0].games?.appearences || 1, 1)
-            : 0.2,
-          shots: p.statistics?.[0]?.shots?.total || 0,
-          shotsOnTarget: p.statistics?.[0]?.shots?.on || 0,
-          minutesPlayed: p.statistics?.[0]?.games?.minutes || 0,
-          goalsScored: p.statistics?.[0]?.goals?.total || 0,
-          isStarter: (p.statistics?.[0]?.games?.lineups || 0) > 5,
-          isPenaltyTaker: false,
-          isInjured: false,
-        })) || [];
-
-      if (homeScorersList.length > 0) setHomeScorers(homeScorersList);
-      if (awayScorersList.length > 0) setAwayScorers(awayScorersList);
-    } catch (e: any) {
-      setApiError("Erreur API: " + e.message);
+      setImportSuccess(`Import réussi ! ${result.homePlayers.length} joueurs ${result.homeTeam} + ${result.awayPlayers.length} joueurs ${result.awayTeam}`);
+    } catch (err: any) {
+      setImportError(err.message || "Erreur lors de l'import");
     } finally {
-      setApiLoading(false);
+      setImporting(false);
     }
   };
 
-  const handlePredictMatch = () => {
+  const handlePredict = () => {
     setLoading(true);
-    setSaved(false);
+    setTimeout(() => {
+      const context: MatchContext = {
+        homeTeamForm: {
+          goalsScored: parseList(homeGoals),
+          goalsConceded: parseList(homeConceded),
+          isHome: Array(parseList(homeGoals).length).fill(true),
+        },
+        awayTeamForm: {
+          goalsScored: parseList(awayGoals),
+          goalsConceded: parseList(awayConceded),
+          isHome: Array(parseList(awayGoals).length).fill(false),
+        },
+        homeElo: parseFloat(homeElo) || 1500,
+        awayElo: parseFloat(awayElo) || 1500,
+        homeInjuries: {
+          keyPlayersOut: parseInt(homeInjuries.keyOut) || 0,
+          topScorerOut: homeInjuries.topScorerOut,
+          goalkeeperOut: homeInjuries.gkOut,
+        },
+        awayInjuries: {
+          keyPlayersOut: parseInt(awayInjuries.keyOut) || 0,
+          topScorerOut: awayInjuries.topScorerOut,
+          goalkeeperOut: awayInjuries.gkOut,
+        },
+        homexGSeason: homexG ? parseFloat(homexG) : undefined,
+        awayxGSeason: awayxG ? parseFloat(awayxG) : undefined,
+        homexGASeason: homexGA ? parseFloat(homexGA) : undefined,
+        awayxGASeason: awayxGA ? parseFloat(awayxGA) : undefined,
+      };
 
-    const context: MatchContext = {
-      homeTeamForm: {
-        goalsScored: parseArray(homeGoalsScored),
-        goalsConceded: parseArray(homeGoalsConceded),
-        isHome: parseArray(homeGoalsScored).map(() => true),
-      },
-      awayTeamForm: {
-        goalsScored: parseArray(awayGoalsScored),
-        goalsConceded: parseArray(awayGoalsConceded),
-        isHome: parseArray(awayGoalsScored).map(() => false),
-      },
-      homeElo: parseFloat(homeElo) || 1500,
-      awayElo: parseFloat(awayElo) || 1500,
-      homeInjuries: {
-        keyPlayersOut: parseInt(homeKeyOut) || 0,
-        topScorerOut: homeTopScorerOut,
-        goalkeeperOut: homeGkOut,
-      },
-      awayInjuries: {
-        keyPlayersOut: parseInt(awayKeyOut) || 0,
-        topScorerOut: awayTopScorerOut,
-        goalkeeperOut: awayGkOut,
-      },
-      homexGSeason: parseFloat(homexG) || undefined,
-      awayxGSeason: parseFloat(awayxG) || undefined,
-      homexGASeason: parseFloat(homexGA) || undefined,
-      awayxGASeason: parseFloat(awayxGA) || undefined,
-    };
+      const oddsObj = {
+        homeWin: odds.homeWin ? parseFloat(odds.homeWin) : undefined,
+        draw: odds.draw ? parseFloat(odds.draw) : undefined,
+        awayWin: odds.awayWin ? parseFloat(odds.awayWin) : undefined,
+        over1_5: odds.over1_5 ? parseFloat(odds.over1_5) : undefined,
+        over2_5: odds.over2_5 ? parseFloat(odds.over2_5) : undefined,
+        over3_5: odds.over3_5 ? parseFloat(odds.over3_5) : undefined,
+        under2_5: odds.under2_5 ? parseFloat(odds.under2_5) : undefined,
+        bttsYes: odds.bttsYes ? parseFloat(odds.bttsYes) : undefined,
+        bttsNo: odds.bttsNo ? parseFloat(odds.bttsNo) : undefined,
+      };
 
-    const odds = {
-      homeWin: oddsHome ? parseFloat(oddsHome) : undefined,
-      draw: oddsDraw ? parseFloat(oddsDraw) : undefined,
-      awayWin: oddsAway ? parseFloat(oddsAway) : undefined,
-      over2_5: oddsOver25 ? parseFloat(oddsOver25) : undefined,
-      under2_5: oddsUnder25 ? parseFloat(oddsUnder25) : undefined,
-      bttsYes: oddsBttsYes ? parseFloat(oddsBttsYes) : undefined,
-    };
-
-    const pred = generateMatchPrediction(context, odds);
-    setPrediction(pred);
-    setTopScores(getTopScores(pred, 5));
-
-    const homePreds = homeScorers
-      .filter((p) => p.name.trim() !== "")
-      .map((p) => predictScorer(p, pred.expectedHomeGoals, parseFloat(awayxGA) || 1.2, true));
-    const awayPreds = awayScorers
-      .filter((p) => p.name.trim() !== "")
-      .map((p) => predictScorer(p, pred.expectedAwayGoals, parseFloat(homexGA) || 1.2, false));
-    setScorerPredictions([...homePreds, ...awayPreds].sort((a, b) => b.probAnytime - a.probAnytime));
-
-    setLoading(false);
+      const result = generateMatchPrediction(context, oddsObj);
+      setPrediction(result);
+      setLoading(false);
+    }, 600);
   };
 
-  const handleSave = async () => {
-    if (!prediction || !user) return;
-    setSaved(false);
-
-    const { data: matchData, error: matchError } = await supabase
-      .from("matches")
-      .insert({
-        home_team_id: "00000000-0000-0000-0000-000000000000",
-        away_team_id: "00000000-0000-0000-0000-000000000000",
-        match_date: new Date().toISOString(),
-        league: "Custom",
-        season: "2024-25",
-        status: "scheduled",
-      })
-      .select()
-      .single();
-
-    if (matchError || !matchData) {
-      alert("Erreur sauvegarde match: " + (matchError?.message || "inconnue"));
-      return;
-    }
-
-    const { data: predData, error: predError } = await supabase
-      .from("predictions")
-      .insert({
-        match_id: matchData.id,
-        user_id: user.id,
-        home_win_prob: prediction.homeWinProb,
-        draw_prob: prediction.drawProb,
-        away_win_prob: prediction.awayWinProb,
-        over1_5_prob: prediction.over1_5Prob,
-        over2_5_prob: prediction.over2_5Prob,
-        over3_5_prob: prediction.over3_5Prob,
-        under2_5_prob: prediction.under2_5Prob,
-        btts_yes_prob: prediction.bttsYesProb,
-        btts_no_prob: prediction.bttsNoProb,
-        expected_home_goals: prediction.expectedHomeGoals,
-        expected_away_goals: prediction.expectedAwayGoals,
-        confidence_score: prediction.confidenceScore,
-        model_used: prediction.modelUsed,
-        best_bet: prediction.bestBet || "",
-        notes: `${homeTeam} vs ${awayTeam}`,
-      })
-      .select()
-      .single();
-
-    if (predError || !predData) {
-      alert("Erreur sauvegarde prédiction: " + (predError?.message || "inconnue"));
-      return;
-    }
-
-    if (scorerPredictions.length > 0) {
-      const scorerInserts = scorerPredictions.map((s) => ({
-        prediction_id: predData.id,
-        player_name: s.playerName,
-        team: s.team,
-        prob_anytime: s.probAnytime,
-        prob_first: s.probFirst,
-        prob_brace: s.probBrace,
-        xg: s.xG,
-        confidence: s.confidence,
-      }));
-      await supabase.from("scorer_predictions").insert(scorerInserts);
-    }
-
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
-  };
-
-  const addScorer = (isHome: boolean) => {
-    const newScorer: PlayerStats = {
-      name: "", xG: 0, shots: 0, shotsOnTarget: 0,
-      minutesPlayed: 0, goalsScored: 0, isStarter: true,
+  const addPlayer = (isHome: boolean) => {
+    const newPlayer: PlayerStats = {
+      name: "", xG: 0.3, shots: 2, shotsOnTarget: 1,
+      minutesPlayed: 80, goalsScored: 2, isStarter: true,
       isPenaltyTaker: false, isInjured: false,
     };
-    if (isHome) setHomeScorers([...homeScorers, newScorer]);
-    else setAwayScorers([...awayScorers, newScorer]);
+    if (isHome) setHomePlayers([...homePlayers, newPlayer]);
+    else setAwayPlayers([...awayPlayers, newPlayer]);
   };
 
-  const updateScorer = (isHome: boolean, index: number, field: keyof PlayerStats, value: any) => {
-    const list = isHome ? [...homeScorers] : [...awayScorers];
-    (list[index] as any)[field] = value;
-    if (isHome) setHomeScorers(list);
-    else setAwayScorers(list);
+  const updatePlayer = (isHome: boolean, idx: number, field: keyof PlayerStats, value: any) => {
+    const list = isHome ? [...homePlayers] : [...awayPlayers];
+    (list[idx] as any)[field] = value;
+    if (isHome) setHomePlayers(list); else setAwayPlayers(list);
   };
 
-  const removeScorer = (isHome: boolean, index: number) => {
-    const list = isHome ? [...homeScorers] : [...awayScorers];
-    list.splice(index, 1);
-    if (list.length === 0) list.push({ name: "", xG: 0, shots: 0, shotsOnTarget: 0, minutesPlayed: 0, goalsScored: 0, isStarter: true, isPenaltyTaker: false, isInjured: false });
-    if (isHome) setHomeScorers(list);
-    else setAwayScorers(list);
+  const removePlayer = (isHome: boolean, idx: number) => {
+    if (isHome) setHomePlayers(homePlayers.filter((_, i) => i !== idx));
+    else setAwayPlayers(awayPlayers.filter((_, i) => i !== idx));
   };
 
-  const renderScorerForm = (isHome: boolean) => {
-    const list = isHome ? homeScorers : awayScorers;
-    const teamName = isHome ? homeTeam || "Domicile" : awayTeam || "Extérieur";
-    return (
-      <div className="space-y-3">
-        <h4 className="font-semibold text-sm flex items-center gap-2">
-          <Users className="w-4 h-4" />
-          {teamName}
-        </h4>
-        {list.map((s, i) => (
-          <div key={i} className="grid grid-cols-12 gap-2 items-end bg-muted/50 p-3 rounded-lg">
-            <div className="col-span-3">
-              <label className="text-xs text-muted-foreground">Nom</label>
-              <Input size={1} value={s.name} onChange={(e) => updateScorer(isHome, i, "name", e.target.value)} placeholder="Joueur" />
-            </div>
-            <div className="col-span-2">
-              <label className="text-xs text-muted-foreground">xG/match</label>
-              <Input type="number" step="0.01" value={s.xG || ""} onChange={(e) => updateScorer(isHome, i, "xG", parseFloat(e.target.value) || 0)} placeholder="0.5" />
-            </div>
-            <div className="col-span-2">
-              <label className="text-xs text-muted-foreground">Min/match</label>
-              <Input type="number" value={s.minutesPlayed || ""} onChange={(e) => updateScorer(isHome, i, "minutesPlayed", parseInt(e.target.value) || 0)} placeholder="80" />
-            </div>
-            <div className="col-span-2">
-              <label className="text-xs text-muted-foreground">Buts (10m)</label>
-              <Input type="number" value={s.goalsScored || ""} onChange={(e) => updateScorer(isHome, i, "goalsScored", parseInt(e.target.value) || 0)} placeholder="3" />
-            </div>
-            <div className="col-span-2 flex gap-1">
-              <label className="flex items-center gap-1 text-xs cursor-pointer">
-                <input type="checkbox" checked={s.isPenaltyTaker} onChange={(e) => updateScorer(isHome, i, "isPenaltyTaker", e.target.checked)} />
-                Pen
-              </label>
-              <label className="flex items-center gap-1 text-xs cursor-pointer">
-                <input type="checkbox" checked={s.isStarter} onChange={(e) => updateScorer(isHome, i, "isStarter", e.target.checked)} />
-                Tit
-              </label>
-              {list.length > 1 && (
-                <button onClick={() => removeScorer(isHome, i)} className="text-red-500 text-xs hover:underline ml-1">✕</button>
-              )}
-            </div>
-          </div>
-        ))}
-        <Button type="button" variant="outline" size="sm" onClick={() => addScorer(isHome)} className="w-full">
-          + Ajouter un joueur
-        </Button>
-      </div>
-    );
+  const predictScorers = () => {
+    if (!prediction) return;
+    const allPreds: ScorerPrediction[] = [];
+    for (const p of homePlayers) {
+      if (!p.name || p.isInjured) continue;
+      allPreds.push(predictScorer(p, prediction.expectedHomeGoals, parseFloat(awayxGA || "1.2") || 1.2, true));
+    }
+    for (const p of awayPlayers) {
+      if (!p.name || p.isInjured) continue;
+      allPreds.push(predictScorer(p, prediction.expectedAwayGoals, parseFloat(homexGA || "1.2") || 1.2, false));
+    }
+    allPreds.sort((a, b) => b.probAnytime - a.probAnytime);
+    setScorerPredictions(allPreds);
+    setShowScorerResults(true);
+  };
+
+  const getConfidenceColor = (score: number) => {
+    if (score >= 75) return "bg-green-500";
+    if (score >= 60) return "bg-yellow-500";
+    return "bg-red-500";
+  };
+
+  const getEdgeColor = (edge: number) => {
+    if (edge >= 15) return "text-green-600 bg-green-50 border-green-200";
+    if (edge >= 8) return "text-blue-600 bg-blue-50 border-blue-200";
+    return "text-yellow-600 bg-yellow-50 border-yellow-200";
   };
 
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b bg-card/50 backdrop-blur-sm sticky top-0 z-50">
-        <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Link to="/dashboard" className="text-muted-foreground hover:text-foreground">
-              <ArrowLeft className="w-5 h-5" />
-            </Link>
-            <h1 className="font-bold">Nouvelle prédiction</h1>
-          </div>
-          {prediction && (
-            <Button onClick={handleSave} variant="outline" size="sm" disabled={saved}>
-              {saved ? <CheckCircle2 className="w-4 h-4 mr-1 text-green-500" /> : <Save className="w-4 h-4 mr-1" />}
-              {saved ? "Sauvegardé" : "Sauvegarder"}
-            </Button>
-          )}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center gap-4">
+          <Link to="/" className="flex items-center gap-2 text-muted-foreground hover:text-foreground transition-colors">
+            <ArrowLeft className="w-4 h-4" />
+            <span className="text-sm">Retour</span>
+          </Link>
+          <div className="w-px h-6 bg-border" />
+          <h1 className="font-bold text-lg flex items-center gap-2">
+            <Calculator className="w-5 h-5 text-primary" />
+            Nouvelle prédiction
+          </h1>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
-        <div className="flex gap-2 border-b">
-          <button onClick={() => setActiveTab("match")} className={`pb-2 px-4 text-sm font-medium border-b-2 transition-colors ${activeTab === "match" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-            <Target className="w-4 h-4 inline mr-1" />
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* Onglets */}
+        <div className="flex gap-2 mb-6">
+          <button
+            onClick={() => setActiveTab("match")}
+            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+              activeTab === "match"
+                ? "bg-primary text-primary-foreground shadow-md"
+                : "bg-muted text-muted-foreground hover:bg-muted/80"
+            }`}
+          >
+            <Target className="w-4 h-4 inline mr-2" />
             Analyse du match
           </button>
-          <button onClick={() => setActiveTab("scorers")} className={`pb-2 px-4 text-sm font-medium border-b-2 transition-colors ${activeTab === "scorers" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-            <Users className="w-4 h-4 inline mr-1" />
-            Buteurs
+          <button
+            onClick={() => setActiveTab("scorers")}
+            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+              activeTab === "scorers"
+                ? "bg-purple-600 text-white shadow-md"
+                : "bg-muted text-muted-foreground hover:bg-muted/80"
+            }`}
+          >
+            <Users className="w-4 h-4 inline mr-2" />
+            Prédictions buteurs
+            {(homePlayers.length > 0 || awayPlayers.length > 0) && (
+              <Badge variant="success" className="ml-2 text-xs">{homePlayers.length + awayPlayers.length}</Badge>
+            )}
           </button>
         </div>
 
         {activeTab === "match" && (
-          <>
-            {/* API Import */}
-            <Card className="border-blue-200 bg-blue-50/30">
-              <CardHeader>
-                <CardTitle className="text-lg flex items-center gap-2">
-                  <Zap className="w-5 h-5 text-yellow-500" />
-                  Import automatique via API-Football
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Championnat</label>
-                  <select
-                    value={leagueId}
-                    onChange={(e) => setLeagueId(Number(e.target.value))}
-                    className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm"
-                  >
-                    {POPULAR_LEAGUES.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.name} ({l.country})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Équipe domicile</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={homeQuery}
-                        onChange={(e) => setHomeQuery(e.target.value)}
-                        onKeyDown={(e) => e.key === "Enter" && searchHomeTeam()}
-                        placeholder="PSG..."
-                        className="flex-1 h-10 rounded-md border border-input bg-background px-3 text-sm"
-                      />
-                      <Button type="button" size="sm" onClick={searchHomeTeam}>
-                        <Search className="w-4 h-4" />
-                      </Button>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Formulaire */}
+            <div className="space-y-6">
+              {/* Import automatique */}
+              <Card className="border-l-4 border-l-yellow-500">
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Download className="w-4 h-4 text-yellow-600" />
+                    Import automatique via API-Football
+                  </CardTitle>
+                  <CardDescription>
+                    Remplit automatiquement la forme, les stats et les joueurs
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {!isApiKeyConfigured() && (
+                    <div className="flex items-start gap-2 p-3 bg-amber-50 rounded-lg text-sm text-amber-800">
+                      <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                      <p>Clé API-Football non configurée. Ajoute VITE_API_FOOTBALL_KEY dans les variables d'environnement Vercel et redéploie.</p>
                     </div>
-                    {homeResults.length > 0 && (
-                      <div className="border rounded-md bg-background max-h-32 overflow-y-auto">
-                        {homeResults.map((t: any) => (
-                          <button
-                            key={t.id}
-                            onClick={() => { setSelectedHome(t); setHomeResults([]); }}
-                            className={`w-full text-left px-3 py-2 text-sm hover:bg-muted flex items-center gap-2 ${selectedHome?.id === t.id ? "bg-blue-50" : ""}`}
-                          >
-                            <img src={t.logo} alt="" className="w-5 h-5" />
-                            {t.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {selectedHome && (
-                      <Badge variant="default" className="mt-1">
-                        <img src={selectedHome.logo} alt="" className="w-3 h-3 mr-1" />
-                        {selectedHome.name}
-                      </Badge>
-                    )}
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Équipe extérieur</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={awayQuery}
-                        onChange={(e) => setAwayQuery(e.target.value)}
-                        onKeyDown={(e) => e.key === "Enter" && searchAwayTeam()}
-                        placeholder="Marseille..."
-                        className="flex-1 h-10 rounded-md border border-input bg-background px-3 text-sm"
-                      />
-                      <Button type="button" size="sm" onClick={searchAwayTeam}>
-                        <Search className="w-4 h-4" />
-                      </Button>
-                    </div>
-                    {awayResults.length > 0 && (
-                      <div className="border rounded-md bg-background max-h-32 overflow-y-auto">
-                        {awayResults.map((t: any) => (
-                          <button
-                            key={t.id}
-                            onClick={() => { setSelectedAway(t); setAwayResults([]); }}
-                            className={`w-full text-left px-3 py-2 text-sm hover:bg-muted flex items-center gap-2 ${selectedAway?.id === t.id ? "bg-blue-50" : ""}`}
-                          >
-                            <img src={t.logo} alt="" className="w-5 h-5" />
-                            {t.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {selectedAway && (
-                      <Badge variant="secondary" className="mt-1">
-                        <img src={selectedAway.logo} alt="" className="w-3 h-3 mr-1" />
-                        {selectedAway.name}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-
-                {apiError && (
-                  <div className="text-sm text-red-600 bg-red-50 p-3 rounded-lg">{apiError}</div>
-                )}
-
-                <Button
-                  onClick={loadMatchData}
-                  disabled={!selectedHome || !selectedAway || apiLoading}
-                  className="w-full"
-                  size="lg"
-                >
-                  {apiLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      Chargement...
-                    </>
-                  ) : (
-                    <>
-                      <Zap className="w-4 h-4 mr-2" />
-                      Charger les stats automatiquement
-                    </>
                   )}
-                </Button>
+                  <div className="grid grid-cols-3 gap-3">
+                    <select
+                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                      value={selectedLeague}
+                      onChange={(e) => setSelectedLeague(e.target.value)}
+                    >
+                      {LEAGUE_NAMES.map((l) => (
+                        <option key={l} value={l}>{l}</option>
+                      ))}
+                    </select>
+                    <Input placeholder="Équipe domicile" value={homeTeam} onChange={(e) => setHomeTeam(e.target.value)} />
+                    <Input placeholder="Équipe extérieur" value={awayTeam} onChange={(e) => setAwayTeam(e.target.value)} />
+                  </div>
+                  <Button
+                    onClick={handleAutoImport}
+                    disabled={importing || !isApiKeyConfigured()}
+                    variant="outline"
+                    className="w-full"
+                  >
+                    {importing ? (
+                      <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Import en cours...</>
+                    ) : (
+                      <><Download className="w-4 h-4 mr-2" /> Charger les stats automatiquement</>
+                    )}
+                  </Button>
+                  {importError && (
+                    <div className="p-3 bg-red-50 rounded-lg text-sm text-red-700">{importError}</div>
+                  )}
+                  {importSuccess && (
+                    <div className="p-3 bg-green-50 rounded-lg text-sm text-green-700">{importSuccess}</div>
+                  )}
+                </CardContent>
+              </Card>
 
-                <p className="text-xs text-muted-foreground">
-                  Nécessite une clé API-Football configurée dans les variables d'environnement.
-                </p>
-              </CardContent>
-            </Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Shield className="w-4 h-4" />
+                    Équipes
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-sm font-medium mb-1 block">Équipe domicile</label>
+                      <Input placeholder="ex: PSG" value={homeTeam} onChange={(e) => setHomeTeam(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium mb-1 block">Équipe extérieur</label>
+                      <Input placeholder="ex: OM" value={awayTeam} onChange={(e) => setAwayTeam(e.target.value)} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-sm font-medium mb-1 block">Elo domicile</label>
+                      <Input type="number" value={homeElo} onChange={(e) => setHomeElo(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium mb-1 block">Elo extérieur</label>
+                      <Input type="number" value={awayElo} onChange={(e) => setAwayElo(e.target.value)} />
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-lg flex items-center gap-2">
-                  <Target className="w-5 h-5 text-primary" />
-                  Équipes
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Équipe à domicile</label>
-                    <Input value={homeTeam} onChange={(e) => setHomeTeam(e.target.value)} placeholder="Ex: PSG" />
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4" />
+                    Forme (5 derniers matchs, séparés par des virgules)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">Buts marqués domicile</label>
+                      <Input value={homeGoals} onChange={(e) => setHomeGoals(e.target.value)} placeholder="2,1,3,1,0" />
+                    </div>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">Buts marqués extérieur</label>
+                      <Input value={awayGoals} onChange={(e) => setAwayGoals(e.target.value)} placeholder="1,0,2,1,1" />
+                    </div>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">Buts encaissés domicile</label>
+                      <Input value={homeConceded} onChange={(e) => setHomeConceded(e.target.value)} placeholder="1,0,1,2,1" />
+                    </div>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">Buts encaissés extérieur</label>
+                      <Input value={awayConceded} onChange={(e) => setAwayConceded(e.target.value)} placeholder="2,1,0,1,2" />
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Équipe à l'extérieur</label>
-                    <Input value={awayTeam} onChange={(e) => setAwayTeam(e.target.value)} placeholder="Ex: Marseille" />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Elo domicile</label>
-                    <Input type="number" value={homeElo} onChange={(e) => setHomeElo(e.target.value)} />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Elo extérieur</label>
-                    <Input type="number" value={awayElo} onChange={(e) => setAwayElo(e.target.value)} />
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+                </CardContent>
+              </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-lg flex items-center gap-2">
-                  <TrendingUp className="w-5 h-5 text-primary" />
-                  Forme des 5 derniers matchs (buts)
-                </CardTitle>
-                <CardDescription>Sépare les valeurs par des virgules. Ordre : du plus ancien au plus récent.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Buts marqués (domicile)</label>
-                    <Input value={homeGoalsScored} onChange={(e) => setHomeGoalsScored(e.target.value)} placeholder="2,1,3,0,2" />
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4" />
+                    xG saison (optionnel mais recommandé)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">xG domicile /match</label>
+                      <Input type="number" step="0.01" value={homexG} onChange={(e) => setHomexG(e.target.value)} placeholder="1.45" />
+                    </div>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">xG extérieur /match</label>
+                      <Input type="number" step="0.01" value={awayxG} onChange={(e) => setAwayxG(e.target.value)} placeholder="1.20" />
+                    </div>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">xGA domicile /match</label>
+                      <Input type="number" step="0.01" value={homexGA} onChange={(e) => setHomexGA(e.target.value)} placeholder="1.10" />
+                    </div>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">xGA extérieur /match</label>
+                      <Input type="number" step="0.01" value={awayxGA} onChange={(e) => setAwayxGA(e.target.value)} placeholder="1.35" />
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Buts encaissés (domicile)</label>
-                    <Input value={homeGoalsConceded} onChange={(e) => setHomeGoalsConceded(e.target.value)} placeholder="1,0,1,2,1" />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Buts marqués (extérieur)</label>
-                    <Input value={awayGoalsScored} onChange={(e) => setAwayGoalsScored(e.target.value)} placeholder="1,2,0,1,1" />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Buts encaissés (extérieur)</label>
-                    <Input value={awayGoalsConceded} onChange={(e) => setAwayGoalsConceded(e.target.value)} placeholder="2,1,1,0,2" />
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+                </CardContent>
+              </Card>
 
-            <button onClick={() => setShowAdvanced(!showAdvanced)} className="flex items-center gap-2 text-sm font-medium text-primary hover:underline">
-              {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-              Options avancées (xG, blessures, cotes)
-            </button>
-
-            {showAdvanced && (
-              <>
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-lg">xG saison (optionnel mais recommandé)</CardTitle>
-                    <CardDescription>Données sur toute la saison pour plus de précision.</CardDescription>
-                  </CardHeader>
-                  <CardContent className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Users className="w-4 h-4" />
+                    Absences (blessures / suspensions)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <label className="text-sm font-medium">xG domicile</label>
-                      <Input type="number" step="0.1" value={homexG} onChange={(e) => setHomexG(e.target.value)} />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">xG extérieur</label>
-                      <Input type="number" step="0.1" value={awayxG} onChange={(e) => setAwayxG(e.target.value)} />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">xGA domicile</label>
-                      <Input type="number" step="0.1" value={homexGA} onChange={(e) => setHomexGA(e.target.value)} />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">xGA extérieur</label>
-                      <Input type="number" step="0.1" value={awayxGA} onChange={(e) => setAwayxGA(e.target.value)} />
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-lg">Cotes bookmaker (pour détecter les value bets)</CardTitle>
-                  </CardHeader>
-                  <CardContent className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">1 (domicile)</label>
-                      <Input type="number" step="0.01" value={oddsHome} onChange={(e) => setOddsHome(e.target.value)} placeholder="2.10" />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">X (nul)</label>
-                      <Input type="number" step="0.01" value={oddsDraw} onChange={(e) => setOddsDraw(e.target.value)} placeholder="3.40" />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">2 (extérieur)</label>
-                      <Input type="number" step="0.01" value={oddsAway} onChange={(e) => setOddsAway(e.target.value)} placeholder="3.20" />
-                    </div>
-                    <div />
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Over 2.5</label>
-                      <Input type="number" step="0.01" value={oddsOver25} onChange={(e) => setOddsOver25(e.target.value)} placeholder="1.85" />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Under 2.5</label>
-                      <Input type="number" step="0.01" value={oddsUnder25} onChange={(e) => setOddsUnder25(e.target.value)} placeholder="1.95" />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">BTTS Oui</label>
-                      <Input type="number" step="0.01" value={oddsBttsYes} onChange={(e) => setOddsBttsYes(e.target.value)} placeholder="1.70" />
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-lg flex items-center gap-2">
-                      <AlertTriangle className="w-5 h-5 text-orange-500" />
-                      Absences
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div className="space-y-3">
-                      <h4 className="font-medium">{homeTeam || "Domicile"}</h4>
-                      <div className="space-y-2">
-                        <label className="text-sm">Joueurs clés absents</label>
-                        <Input type="number" min="0" value={homeKeyOut} onChange={(e) => setHomeKeyOut(e.target.value)} />
-                      </div>
+                      <p className="text-sm font-medium">{homeTeam || "Domicile"}</p>
+                      <Input type="number" placeholder="Joueurs clés absents" value={homeInjuries.keyOut} onChange={(e) => setHomeInjuries({ ...homeInjuries, keyOut: e.target.value })} />
                       <label className="flex items-center gap-2 text-sm">
-                        <input type="checkbox" checked={homeTopScorerOut} onChange={(e) => setHomeTopScorerOut(e.target.checked)} />
+                        <input type="checkbox" checked={homeInjuries.topScorerOut} onChange={(e) => setHomeInjuries({ ...homeInjuries, topScorerOut: e.target.checked })} />
                         Meilleur buteur absent
                       </label>
                       <label className="flex items-center gap-2 text-sm">
-                        <input type="checkbox" checked={homeGkOut} onChange={(e) => setHomeGkOut(e.target.checked)} />
-                        Gardien titulaire absent
+                        <input type="checkbox" checked={homeInjuries.gkOut} onChange={(e) => setHomeInjuries({ ...homeInjuries, gkOut: e.target.checked })} />
+                        Gardien absent
                       </label>
                     </div>
-                    <div className="space-y-3">
-                      <h4 className="font-medium">{awayTeam || "Extérieur"}</h4>
-                      <div className="space-y-2">
-                        <label className="text-sm">Joueurs clés absents</label>
-                        <Input type="number" min="0" value={awayKeyOut} onChange={(e) => setAwayKeyOut(e.target.value)} />
-                      </div>
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium">{awayTeam || "Extérieur"}</p>
+                      <Input type="number" placeholder="Joueurs clés absents" value={awayInjuries.keyOut} onChange={(e) => setAwayInjuries({ ...awayInjuries, keyOut: e.target.value })} />
                       <label className="flex items-center gap-2 text-sm">
-                        <input type="checkbox" checked={awayTopScorerOut} onChange={(e) => setAwayTopScorerOut(e.target.checked)} />
+                        <input type="checkbox" checked={awayInjuries.topScorerOut} onChange={(e) => setAwayInjuries({ ...awayInjuries, topScorerOut: e.target.checked })} />
                         Meilleur buteur absent
                       </label>
                       <label className="flex items-center gap-2 text-sm">
-                        <input type="checkbox" checked={awayGkOut} onChange={(e) => setAwayGkOut(e.target.checked)} />
-                        Gardien titulaire absent
+                        <input type="checkbox" checked={awayInjuries.gkOut} onChange={(e) => setAwayInjuries({ ...awayInjuries, gkOut: e.target.checked })} />
+                        Gardien absent
                       </label>
                     </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Zap className="w-4 h-4" />
+                    Cotes bookmaker (pour détecter les value bets)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-3 gap-3">
+                    <Input placeholder="1 (cote)" value={odds.homeWin} onChange={(e) => setOdds({ ...odds, homeWin: e.target.value })} />
+                    <Input placeholder="N (cote)" value={odds.draw} onChange={(e) => setOdds({ ...odds, draw: e.target.value })} />
+                    <Input placeholder="2 (cote)" value={odds.awayWin} onChange={(e) => setOdds({ ...odds, awayWin: e.target.value })} />
+                    <Input placeholder="O 1.5" value={odds.over1_5} onChange={(e) => setOdds({ ...odds, over1_5: e.target.value })} />
+                    <Input placeholder="O 2.5" value={odds.over2_5} onChange={(e) => setOdds({ ...odds, over2_5: e.target.value })} />
+                    <Input placeholder="O 3.5" value={odds.over3_5} onChange={(e) => setOdds({ ...odds, over3_5: e.target.value })} />
+                    <Input placeholder="U 2.5" value={odds.under2_5} onChange={(e) => setOdds({ ...odds, under2_5: e.target.value })} />
+                    <Input placeholder="BTTS Oui" value={odds.bttsYes} onChange={(e) => setOdds({ ...odds, bttsYes: e.target.value })} />
+                    <Input placeholder="BTTS Non" value={odds.bttsNo} onChange={(e) => setOdds({ ...odds, bttsNo: e.target.value })} />
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Button onClick={handlePredict} size="lg" className="w-full" disabled={loading}>
+                <Calculator className="w-4 h-4 mr-2" />
+                {loading ? "Calcul en cours..." : "Générer la prédiction"}
+              </Button>
+            </div>
+
+            {/* Résultats */}
+            <div>
+              {prediction ? (
+                <div className="space-y-4 sticky top-24">
+                  <Card className="border-l-4 border-l-primary">
+                    <CardHeader>
+                      <div className="flex items-center justify-between">
+                        <CardTitle className="text-lg">Résultat</CardTitle>
+                        <Badge variant="outline">{prediction.modelUsed}</Badge>
+                      </div>
+                      <CardDescription>
+                        {homeTeam || "Domicile"} vs {awayTeam || "Extérieur"}
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-4">
+                      <div className="text-center py-4 bg-muted/50 rounded-lg">
+                        <p className="text-sm text-muted-foreground mb-1">Score attendu</p>
+                        <p className="text-4xl font-bold">
+                          {prediction.expectedHomeGoals} - {prediction.expectedAwayGoals}
+                        </p>
+                      </div>
+
+                      <div>
+                        <p className="text-sm font-medium mb-2">1X2</p>
+                        <div className="space-y-2">
+                          <ProbBar label={`1 - ${homeTeam || "Domicile"}`} value={prediction.homeWinProb} color="bg-blue-500" />
+                          <ProbBar label="Nul" value={prediction.drawProb} color="bg-yellow-500" />
+                          <ProbBar label={`2 - ${awayTeam || "Extérieur"}`} value={prediction.awayWinProb} color="bg-red-500" />
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="text-sm font-medium mb-2">Over/Under</p>
+                        <div className="space-y-2">
+                          <ProbBar label="Over 1.5" value={prediction.over1_5Prob} color="bg-green-500" />
+                          <ProbBar label="Over 2.5" value={prediction.over2_5Prob} color="bg-green-600" />
+                          <ProbBar label="Over 3.5" value={prediction.over3_5Prob} color="bg-green-700" />
+                          <ProbBar label="Under 2.5" value={prediction.under2_5Prob} color="bg-orange-500" />
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="text-sm font-medium mb-2">BTTS</p>
+                        <div className="space-y-2">
+                          <ProbBar label="Oui" value={prediction.bttsYesProb} color="bg-purple-500" />
+                          <ProbBar label="Non" value={prediction.bttsNoProb} color="bg-gray-500" />
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t">
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-sm font-medium">Score de confiance</span>
+                          <span className={`text-sm font-bold ${prediction.confidenceScore >= 75 ? "text-green-600" : prediction.confidenceScore >= 60 ? "text-yellow-600" : "text-red-600"}`}>
+                            {prediction.confidenceScore}/100
+                          </span>
+                        </div>
+                        <Progress value={prediction.confidenceScore} max={100} color={getConfidenceColor(prediction.confidenceScore)} />
+                      </div>
+
+                      {prediction.valueBets && prediction.valueBets.length > 0 && (
+                        <div className="pt-2 border-t">
+                          <p className="text-sm font-medium mb-2 flex items-center gap-1">
+                            <Zap className="w-4 h-4 text-yellow-500" />
+                            Value bets détectées
+                          </p>
+                          <div className="space-y-2">
+                            {prediction.valueBets.map((vb: any, i: number) => (
+                              <div key={i} className={`flex items-center justify-between p-2 rounded-lg border ${getEdgeColor(vb.edge)}`}>
+                                <div>
+                                  <p className="text-sm font-medium">{vb.selection}</p>
+                                  <p className="text-xs opacity-70">{vb.market}</p>
+                                </div>
+                                <div className="text-right">
+                                  <p className="text-sm font-bold">@{vb.odds}</p>
+                                  <p className="text-xs">+{vb.edge}% edge</p>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="pt-2 border-t">
+                        <p className="text-sm font-medium mb-2 flex items-center gap-1">
+                          <Trophy className="w-4 h-4" />
+                          Scores les plus probables
+                        </p>
+                        <div className="grid grid-cols-5 gap-2">
+                          {getTopScores(prediction, 5).map((s, i) => (
+                            <div key={i} className="text-center p-2 bg-muted rounded-lg">
+                              <p className="text-lg font-bold">{s.score}</p>
+                              <p className="text-xs text-muted-foreground">{s.prob}%</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => setActiveTab("scorers")}
+                  >
+                    <Users className="w-4 h-4 mr-2" />
+                    Passer aux prédictions buteurs
+                  </Button>
+                </div>
+              ) : (
+                <Card className="border-dashed border-2">
+                  <CardContent className="py-12 text-center text-muted-foreground">
+                    <Calculator className="w-12 h-12 mx-auto mb-4 opacity-30" />
+                    <p>Remplis le formulaire et clique sur "Générer la prédiction"</p>
+                    <p className="text-sm mt-2">Les résultats apparaîtront ici</p>
                   </CardContent>
                 </Card>
-              </>
-            )}
-
-            <Button onClick={handlePredictMatch} size="lg" className="w-full" disabled={loading}>
-              <Calculator className="w-5 h-5 mr-2" />
-              {loading ? "Calcul en cours..." : "Lancer l'analyse"}
-            </Button>
-          </>
+              )}
+            </div>
+          </div>
         )}
 
         {activeTab === "scorers" && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg flex items-center gap-2">
-                <Users className="w-5 h-5 text-purple-500" />
-                Joueurs à analyser
-              </CardTitle>
-              <CardDescription>
-                Remplis les stats des attaquants pour chaque équipe. Lance d'abord l'analyse du match pour avoir les résultats buteurs.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              {renderScorerForm(true)}
-              {renderScorerForm(false)}
-              <Button onClick={handlePredictMatch} size="lg" className="w-full">
-                <Calculator className="w-5 h-5 mr-2" />
-                Calculer les probabilités
-              </Button>
-            </CardContent>
-          </Card>
-        )}
-
-        {prediction && (
-          <div className="space-y-6 pt-4 border-t">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xl font-bold">Résultats de l'analyse</h2>
-              <Badge variant="outline">Confiance: {prediction.confidenceScore}%</Badge>
-            </div>
-{prediction.warnings && prediction.warnings.length > 0 && (
-  <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-1">
-    <div className="font-medium text-amber-800 text-sm flex items-center gap-2">
-      <AlertTriangle className="w-4 h-4" />
-      Avertissements
-    </div>
-    {prediction.warnings.map((w, i) => (
-      <p key={i} className="text-sm text-amber-700">• {w}</p>
-    ))}
-  </div>
-)}
-            <Card>
-              <CardHeader><CardTitle className="text-lg">1X2 - Résultat final</CardTitle></CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-3 gap-4">
-                  <div className="text-center p-4 bg-blue-50 rounded-lg">
-                    <div className="text-sm text-muted-foreground mb-1">1 - {homeTeam || "Domicile"}</div>
-                    <div className="text-3xl font-bold text-blue-600">{prediction.homeWinProb}%</div>
-                    {oddsHome && <div className="text-xs text-muted-foreground mt-1">Cote: {oddsHome}</div>}
-                  </div>
-                  <div className="text-center p-4 bg-gray-50 rounded-lg">
-                    <div className="text-sm text-muted-foreground mb-1">X - Nul</div>
-                    <div className="text-3xl font-bold text-gray-600">{prediction.drawProb}%</div>
-                    {oddsDraw && <div className="text-xs text-muted-foreground mt-1">Cote: {oddsDraw}</div>}
-                  </div>
-                  <div className="text-center p-4 bg-red-50 rounded-lg">
-                    <div className="text-sm text-muted-foreground mb-1">2 - {awayTeam || "Extérieur"}</div>
-                    <div className="text-3xl font-bold text-red-600">{prediction.awayWinProb}%</div>
-                    {oddsAway && <div className="text-xs text-muted-foreground mt-1">Cote: {oddsAway}</div>}
-                  </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-6">
+              {/* Joueurs importés automatiquement */}
+              {homePlayers.length > 0 && (
+                <div className="p-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-800 flex items-center gap-2">
+                  <Zap className="w-4 h-4" />
+                  {homePlayers.length + awayPlayers.length} joueurs importés automatiquement. Vérifie les infos et ajuste si besoin.
                 </div>
-              </CardContent>
-            </Card>
+              )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Card>
-                <CardHeader><CardTitle className="text-lg">Over/Under</CardTitle></CardHeader>
-                <CardContent className="space-y-3">
-                  {[
-                    { label: "Over 1.5", prob: prediction.over1_5Prob },
-                    { label: "Over 2.5", prob: prediction.over2_5Prob },
-                    { label: "Over 3.5", prob: prediction.over3_5Prob },
-                    { label: "Under 2.5", prob: prediction.under2_5Prob },
-                  ].map((item) => (
-                    <div key={item.label} className="space-y-1">
-                      <div className="flex justify-between text-sm">
-                        <span>{item.label}</span>
-                        <span className="font-semibold">{item.prob}%</span>
-                      </div>
-                      <Progress value={item.prob} max={100} color={item.prob > 60 ? "bg-green-500" : item.prob > 40 ? "bg-yellow-500" : "bg-red-500"} />
-                    </div>
-                  ))}
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader><CardTitle className="text-lg">BTTS - Les deux marquent</CardTitle></CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-sm">
-                      <span>Oui</span>
-                      <span className="font-semibold">{prediction.bttsYesProb}%</span>
-                    </div>
-                    <Progress value={prediction.bttsYesProb} max={100} color="bg-blue-500" />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-sm">
-                      <span>Non</span>
-                      <span className="font-semibold">{prediction.bttsNoProb}%</span>
-                    </div>
-                    <Progress value={prediction.bttsNoProb} max={100} color="bg-gray-500" />
-                  </div>
-                  <div className="mt-4 p-3 bg-muted rounded-lg">
-                    <div className="text-sm text-muted-foreground">Buts attendus</div>
-                    <div className="text-lg font-bold">
-                      {prediction.expectedHomeGoals} - {prediction.expectedAwayGoals}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            <Card>
-              <CardHeader><CardTitle className="text-lg">Scores les plus probables</CardTitle></CardHeader>
-              <CardContent>
-                <div className="flex flex-wrap gap-3">
-                  {topScores.map((s) => (
-                    <div key={s.score} className="px-4 py-2 bg-muted rounded-lg text-center">
-                      <div className="text-lg font-bold">{s.score}</div>
-                      <div className="text-xs text-muted-foreground">{s.prob}%</div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-
-            {prediction.valueBets && prediction.valueBets.length > 0 && (
-              <Card className="border-green-300 bg-green-50/50">
                 <CardHeader>
-                  <CardTitle className="text-lg flex items-center gap-2 text-green-700">
-                    <TrendingUp className="w-5 h-5" />
-                    Value bets détectés
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Users className="w-4 h-4 text-purple-600" />
+                    Joueurs {homeTeam || "Domicile"}
+                    {homePlayers.length > 0 && <Badge variant="secondary" className="text-xs">{homePlayers.length}</Badge>}
                   </CardTitle>
                 </CardHeader>
-                <CardContent>
-                  <div className="space-y-2">
-                    {prediction.valueBets.map((vb, i) => (
-                      <div key={i} className="flex items-center justify-between p-3 bg-white rounded-lg border border-green-200">
-                        <div className="flex items-center gap-3">
-                          <Badge variant="success">+{vb.edge}%</Badge>
-                          <div>
-                            <div className="font-medium">{vb.selection}</div>
-                            <div className="text-xs text-muted-foreground">{vb.market}</div>
+                <CardContent className="space-y-3">
+                  {homePlayers.length === 0 && (
+                    <p className="text-sm text-muted-foreground text-center py-4">
+                      Aucun joueur. Utilise l'import automatique ou ajoute manuellement.
+                    </p>
+                  )}
+                  {homePlayers.map((p, i) => (
+                    <div key={i} className="p-3 bg-muted/50 rounded-lg space-y-2">
+                      <div className="flex gap-2">
+                        <Input placeholder="Nom du joueur" className="flex-1" value={p.name} onChange={(e) => updatePlayer(true, i, "name", e.target.value)} />
+                        <Button variant="destructive" size="sm" onClick={() => removePlayer(true, i)}>×</Button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <Input type="number" step="0.01" placeholder="xG/match" value={p.xG || ""} onChange={(e) => updatePlayer(true, i, "xG", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" placeholder="Tirs/match" value={p.shots || ""} onChange={(e) => updatePlayer(true, i, "shots", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" placeholder="Min/match" value={p.minutesPlayed || ""} onChange={(e) => updatePlayer(true, i, "minutesPlayed", parseFloat(e.target.value) || 0)} />
+                      </div>
+                      <div className="flex gap-4 text-sm">
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isStarter} onChange={(e) => updatePlayer(true, i, "isStarter", e.target.checked)} /> Titulaire</label>
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isPenaltyTaker} onChange={(e) => updatePlayer(true, i, "isPenaltyTaker", e.target.checked)} /> Penalty</label>
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isInjured} onChange={(e) => updatePlayer(true, i, "isInjured", e.target.checked)} /> Blessé</label>
+                      </div>
+                    </div>
+                  ))}
+                  <Button variant="outline" size="sm" onClick={() => addPlayer(true)} className="w-full">
+                    <Users className="w-3 h-3 mr-1" /> Ajouter un joueur
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Users className="w-4 h-4 text-red-500" />
+                    Joueurs {awayTeam || "Extérieur"}
+                    {awayPlayers.length > 0 && <Badge variant="secondary" className="text-xs">{awayPlayers.length}</Badge>}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {awayPlayers.length === 0 && (
+                    <p className="text-sm text-muted-foreground text-center py-4">
+                      Aucun joueur. Utilise l'import automatique ou ajoute manuellement.
+                    </p>
+                  )}
+                  {awayPlayers.map((p, i) => (
+                    <div key={i} className="p-3 bg-muted/50 rounded-lg space-y-2">
+                      <div className="flex gap-2">
+                        <Input placeholder="Nom du joueur" className="flex-1" value={p.name} onChange={(e) => updatePlayer(false, i, "name", e.target.value)} />
+                        <Button variant="destructive" size="sm" onClick={() => removePlayer(false, i)}>×</Button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <Input type="number" step="0.01" placeholder="xG/match" value={p.xG || ""} onChange={(e) => updatePlayer(false, i, "xG", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" placeholder="Tirs/match" value={p.shots || ""} onChange={(e) => updatePlayer(false, i, "shots", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" placeholder="Min/match" value={p.minutesPlayed || ""} onChange={(e) => updatePlayer(false, i, "minutesPlayed", parseFloat(e.target.value) || 0)} />
+                      </div>
+                      <div className="flex gap-4 text-sm">
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isStarter} onChange={(e) => updatePlayer(false, i, "isStarter", e.target.checked)} /> Titulaire</label>
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isPenaltyTaker} onChange={(e) => updatePlayer(false, i, "isPenaltyTaker", e.target.checked)} /> Penalty</label>
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isInjured} onChange={(e) => updatePlayer(false, i, "isInjured", e.target.checked)} /> Blessé</label>
+                      </div>
+                    </div>
+                  ))}
+                  <Button variant="outline" size="sm" onClick={() => addPlayer(false)} className="w-full">
+                    <Users className="w-3 h-3 mr-1" /> Ajouter un joueur
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <Button
+                onClick={predictScorers}
+                size="lg"
+                className="w-full bg-purple-600 hover:bg-purple-700"
+                disabled={!prediction || (homePlayers.length === 0 && awayPlayers.length === 0)}
+              >
+                <Target className="w-4 h-4 mr-2" />
+                {!prediction ? "Fais d'abord la prédiction du match" :
+                 homePlayers.length === 0 && awayPlayers.length === 0 ? "Ajoute au moins un joueur" :
+                 "Calculer les probabilités buteurs"}
+              </Button>
+            </div>
+
+            <div>
+              {showScorerResults && scorerPredictions.length > 0 ? (
+                <div className="space-y-4 sticky top-24">
+                  <Card className="border-l-4 border-l-purple-500">
+                    <CardHeader>
+                      <CardTitle className="text-lg flex items-center gap-2">
+                        <Target className="w-5 h-5 text-purple-600" />
+                        Probabilités buteurs
+                      </CardTitle>
+                      <CardDescription>
+                        Basé sur le xG individuel, les minutes jouées et la qualité de la défense adverse
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      {scorerPredictions.map((sp, i) => (
+                        <div key={i} className={`p-3 rounded-lg border ${sp.probAnytime >= 40 ? "bg-purple-50 border-purple-200" : sp.probAnytime >= 25 ? "bg-blue-50 border-blue-200" : "bg-muted/30 border-muted"}`}>
+                          <div className="flex items-center justify-between mb-2">
+                            <div className="flex items-center gap-2">
+                              <span className={`w-2 h-2 rounded-full ${sp.team === "domicile" ? "bg-blue-500" : "bg-red-500"}`} />
+                              <span className="font-semibold">{sp.playerName}</span>
+                              {sp.team === "domicile" ? (
+                                <Badge variant="secondary" className="text-xs bg-blue-100 text-blue-700">{homeTeam || "Dom"}</Badge>
+                              ) : (
+                                <Badge variant="secondary" className="text-xs bg-red-100 text-red-700">{awayTeam || "Ext"}</Badge>
+                              )}
+                            </div>
+                            <Badge variant={sp.confidence >= 70 ? "success" : "secondary"} className="text-xs">
+                              Confiance {sp.confidence}%
+                            </Badge>
+                          </div>
+                          <div className="grid grid-cols-4 gap-2 text-center">
+                            <div className="bg-white rounded p-2">
+                              <p className="text-lg font-bold text-purple-600">{sp.probAnytime}%</p>
+                              <p className="text-xs text-muted-foreground">Anytime</p>
+                            </div>
+                            <div className="bg-white rounded p-2">
+                              <p className="text-lg font-bold text-blue-600">{sp.probFirst}%</p>
+                              <p className="text-xs text-muted-foreground">1er but</p>
+                            </div>
+                            <div className="bg-white rounded p-2">
+                              <p className="text-lg font-bold text-orange-600">{sp.probBrace}%</p>
+                              <p className="text-xs text-muted-foreground">Brace</p>
+                            </div>
+                            <div className="bg-white rounded p-2">
+                              <p className="text-lg font-bold text-green-600">{sp.xG}</p>
+                              <p className="text-xs text-muted-foreground">xG ajusté</p>
+                            </div>
                           </div>
                         </div>
-                        <div className="text-right">
-                          <div className="font-bold">@{vb.odds}</div>
-                          <div className="text-xs text-muted-foreground">Prédit: {vb.predictedProb}%</div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {scorerPredictions.length > 0 && (
-              <Card className="border-purple-300">
-                <CardHeader>
-                  <CardTitle className="text-lg flex items-center gap-2 text-purple-700">
-                    <Users className="w-5 h-5" />
-                    Probabilités buteurs
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b">
-                          <th className="text-left py-2">Joueur</th>
-                          <th className="text-left py-2">Équipe</th>
-                          <th className="text-center py-2">xG</th>
-                          <th className="text-center py-2">Anytime</th>
-                          <th className="text-center py-2">1er but</th>
-                          <th className="text-center py-2">Brace</th>
-                          <th className="text-center py-2">Confiance</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {scorerPredictions.map((s, i) => (
-                          <tr key={i} className="border-b last:border-0 hover:bg-muted/50">
-                            <td className="py-2 font-medium">{s.playerName}</td>
-                            <td className="py-2">
-                              <Badge variant={s.team === "domicile" ? "default" : "secondary"} className="text-xs">
-                                {s.team === "domicile" ? homeTeam || "Dom" : awayTeam || "Ext"}
-                              </Badge>
-                            </td>
-                            <td className="py-2 text-center">{s.xG}</td>
-                            <td className="py-2 text-center font-semibold text-purple-600">{s.probAnytime}%</td>
-                            <td className="py-2 text-center">{s.probFirst}%</td>
-                            <td className="py-2 text-center">{s.probBrace}%</td>
-                            <td className="py-2 text-center">
-                              <div className="flex items-center gap-2">
-                                <Progress value={s.confidence} max={100} className="w-16 h-2" color={s.confidence > 70 ? "bg-green-500" : s.confidence > 50 ? "bg-yellow-500" : "bg-red-500"} />
-                                <span className="text-xs">{s.confidence}%</span>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
+                      ))}
+                    </CardContent>
+                  </Card>
+                </div>
+              ) : (
+                <Card className="border-dashed border-2">
+                  <CardContent className="py-12 text-center text-muted-foreground">
+                    <Users className="w-12 h-12 mx-auto mb-4 opacity-30" />
+                    <p>Importe automatiquement les joueurs ou ajoute-les manuellement</p>
+                    <p className="text-sm mt-2">Les probabilités buteurs apparaîtront ici</p>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
           </div>
         )}
       </main>
+    </div>
+  );
+}
+
+function ProbBar({ label, value, color }: { label: string; value: number; color: string }) {
+  return (
+    <div className="flex items-center gap-3">
+      <span className="text-xs w-24 truncate">{label}</span>
+      <div className="flex-1">
+        <Progress value={value} max={100} color={color} className="h-2" />
+      </div>
+      <span className="text-xs font-bold w-10 text-right">{value}%</span>
     </div>
   );
 }
