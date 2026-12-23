@@ -15,10 +15,17 @@ import {
   type ScorerPrediction,
 } from "../lib/predictionEngine";
 import {
+  searchTeams,
+  getTeamForm,
+  getTeamStats,
+  getTeamPlayers,
+  POPULAR_LEAGUES,
+  getCurrentSeason,
+} from "../lib/apiFootball";
+import {
   ArrowLeft, Target, Users, Calculator, TrendingUp, AlertTriangle,
-  ChevronDown, ChevronUp, Save, CheckCircle2
+  ChevronDown, ChevronUp, Save, CheckCircle2, Search, Loader2, Zap
 } from "lucide-react";
-import ApiMatchSelector from "../components/ApiMatchSelector";
 import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
@@ -30,25 +37,21 @@ export default function Predict() {
   const initialTab = searchParams.get("tab") === "scorers" ? "scorers" : "match";
   const [activeTab, setActiveTab] = useState<TabType>(initialTab);
 
-  // Match form state
   const [homeTeam, setHomeTeam] = useState("");
   const [awayTeam, setAwayTeam] = useState("");
   const [homeElo, setHomeElo] = useState("1500");
   const [awayElo, setAwayElo] = useState("1500");
 
-  // Form data (last 5 matches)
   const [homeGoalsScored, setHomeGoalsScored] = useState("2,1,3,0,2");
   const [homeGoalsConceded, setHomeGoalsConceded] = useState("1,0,1,2,1");
   const [awayGoalsScored, setAwayGoalsScored] = useState("1,2,0,1,1");
   const [awayGoalsConceded, setAwayGoalsConceded] = useState("2,1,1,0,2");
 
-  // xG season
   const [homexG, setHomexG] = useState("1.6");
   const [awayxG, setAwayxG] = useState("1.3");
   const [homexGA, setHomexGA] = useState("1.2");
   const [awayxGA, setAwayxGA] = useState("1.4");
 
-  // Odds
   const [oddsHome, setOddsHome] = useState("");
   const [oddsDraw, setOddsDraw] = useState("");
   const [oddsAway, setOddsAway] = useState("");
@@ -56,7 +59,6 @@ export default function Predict() {
   const [oddsUnder25, setOddsUnder25] = useState("");
   const [oddsBttsYes, setOddsBttsYes] = useState("");
 
-  // Injuries
   const [homeKeyOut, setHomeKeyOut] = useState("0");
   const [homeTopScorerOut, setHomeTopScorerOut] = useState(false);
   const [homeGkOut, setHomeGkOut] = useState(false);
@@ -64,7 +66,6 @@ export default function Predict() {
   const [awayTopScorerOut, setAwayTopScorerOut] = useState(false);
   const [awayGkOut, setAwayGkOut] = useState(false);
 
-  // Scorers
   const [homeScorers, setHomeScorers] = useState<PlayerStats[]>([
     { name: "", xG: 0, shots: 0, shotsOnTarget: 0, minutesPlayed: 0, goalsScored: 0, isStarter: true, isPenaltyTaker: false, isInjured: false },
   ]);
@@ -72,7 +73,6 @@ export default function Predict() {
     { name: "", xG: 0, shots: 0, shotsOnTarget: 0, minutesPlayed: 0, goalsScored: 0, isStarter: true, isPenaltyTaker: false, isInjured: false },
   ]);
 
-  // Results
   const [prediction, setPrediction] = useState<MatchPrediction | null>(null);
   const [scorerPredictions, setScorerPredictions] = useState<ScorerPrediction[]>([]);
   const [topScores, setTopScores] = useState<{ score: string; prob: number }[]>([]);
@@ -80,10 +80,118 @@ export default function Predict() {
   const [saved, setSaved] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  const [apiLoading, setApiLoading] = useState(false);
+  const [apiError, setApiError] = useState("");
+  const [leagueId, setLeagueId] = useState<number>(61);
+  const [homeQuery, setHomeQuery] = useState("");
+  const [awayQuery, setAwayQuery] = useState("");
+  const [homeResults, setHomeResults] = useState<any[]>([]);
+  const [awayResults, setAwayResults] = useState<any[]>([]);
+  const [selectedHome, setSelectedHome] = useState<any>(null);
+  const [selectedAway, setSelectedAway] = useState<any>(null);
+
   const { user } = useAuth();
+  const season = getCurrentSeason();
 
   const parseArray = (str: string): number[] =>
     str.split(",").map((s) => parseFloat(s.trim())).filter((n) => !isNaN(n));
+
+  const searchHomeTeam = async () => {
+    if (!homeQuery.trim()) return;
+    setApiError("");
+    try {
+      const teams = await searchTeams(homeQuery);
+      setHomeResults(teams.map((r: any) => r.team));
+    } catch (e: any) {
+      setApiError(e.message);
+    }
+  };
+
+  const searchAwayTeam = async () => {
+    if (!awayQuery.trim()) return;
+    setApiError("");
+    try {
+      const teams = await searchTeams(awayQuery);
+      setAwayResults(teams.map((r: any) => r.team));
+    } catch (e: any) {
+      setApiError(e.message);
+    }
+  };
+
+  const loadMatchData = async () => {
+    if (!selectedHome || !selectedAway) return;
+    setApiLoading(true);
+    setApiError("");
+
+    try {
+      const [homeForm, awayForm, homeStats, awayStats, homePlayers, awayPlayers] =
+        await Promise.all([
+          getTeamForm(selectedHome.id, 5),
+          getTeamForm(selectedAway.id, 5),
+          getTeamStats(selectedHome.id, season, leagueId),
+          getTeamStats(selectedAway.id, season, leagueId),
+          getTeamPlayers(selectedHome.id, season),
+          getTeamPlayers(selectedAway.id, season),
+        ]);
+
+      setHomeTeam(selectedHome.name);
+      setAwayTeam(selectedAway.name);
+      setHomeGoalsScored(homeForm.goalsScored.join(","));
+      setHomeGoalsConceded(homeForm.goalsConceded.join(","));
+      setAwayGoalsScored(awayForm.goalsScored.join(","));
+      setAwayGoalsConceded(awayForm.goalsConceded.join(","));
+
+      if (homeStats?.goals?.for?.average?.home) {
+        setHomexG(homeStats.goals.for.average.home);
+        setHomexGA(homeStats.goals.against.average.home);
+      }
+      if (awayStats?.goals?.for?.average?.away) {
+        setAwayxG(awayStats.goals.for.average.away);
+        setAwayxGA(awayStats.goals.against.average.away);
+      }
+
+      const homeScorersList = homePlayers
+        ?.filter((p: any) => ["F", "M"].includes(p.player?.position?.[0]))
+        ?.slice(0, 5)
+        ?.map((p: any) => ({
+          name: p.player.name,
+          xG: p.statistics?.[0]?.goals?.total
+            ? p.statistics[0].goals.total / Math.max(p.statistics[0].games?.appearences || 1, 1)
+            : 0.2,
+          shots: p.statistics?.[0]?.shots?.total || 0,
+          shotsOnTarget: p.statistics?.[0]?.shots?.on || 0,
+          minutesPlayed: p.statistics?.[0]?.games?.minutes || 0,
+          goalsScored: p.statistics?.[0]?.goals?.total || 0,
+          isStarter: (p.statistics?.[0]?.games?.lineups || 0) > 5,
+          isPenaltyTaker: false,
+          isInjured: false,
+        })) || [];
+
+      const awayScorersList = awayPlayers
+        ?.filter((p: any) => ["F", "M"].includes(p.player?.position?.[0]))
+        ?.slice(0, 5)
+        ?.map((p: any) => ({
+          name: p.player.name,
+          xG: p.statistics?.[0]?.goals?.total
+            ? p.statistics[0].goals.total / Math.max(p.statistics[0].games?.appearences || 1, 1)
+            : 0.2,
+          shots: p.statistics?.[0]?.shots?.total || 0,
+          shotsOnTarget: p.statistics?.[0]?.shots?.on || 0,
+          minutesPlayed: p.statistics?.[0]?.games?.minutes || 0,
+          goalsScored: p.statistics?.[0]?.goals?.total || 0,
+          isStarter: (p.statistics?.[0]?.games?.lineups || 0) > 5,
+          isPenaltyTaker: false,
+          isInjured: false,
+        })) || [];
+
+      if (homeScorersList.length > 0) setHomeScorers(homeScorersList);
+      if (awayScorersList.length > 0) setAwayScorers(awayScorersList);
+    } catch (e: any) {
+      setApiError("Erreur API: " + e.message);
+    } finally {
+      setApiLoading(false);
+    }
+  };
 
   const handlePredictMatch = () => {
     setLoading(true);
@@ -131,7 +239,6 @@ export default function Predict() {
     setPrediction(pred);
     setTopScores(getTopScores(pred, 5));
 
-    // Buteurs
     const homePreds = homeScorers
       .filter((p) => p.name.trim() !== "")
       .map((p) => predictScorer(p, pred.expectedHomeGoals, parseFloat(awayxGA) || 1.2, true));
@@ -147,7 +254,6 @@ export default function Predict() {
     if (!prediction || !user) return;
     setSaved(false);
 
-    // Créer le match
     const { data: matchData, error: matchError } = await supabase
       .from("matches")
       .insert({
@@ -166,7 +272,6 @@ export default function Predict() {
       return;
     }
 
-    // Créer la prédiction
     const { data: predData, error: predError } = await supabase
       .from("predictions")
       .insert({
@@ -196,7 +301,6 @@ export default function Predict() {
       return;
     }
 
-    // Sauvegarder les prédictions buteurs
     if (scorerPredictions.length > 0) {
       const scorerInserts = scorerPredictions.map((s) => ({
         prediction_id: predData.id,
@@ -208,7 +312,6 @@ export default function Predict() {
         xg: s.xG,
         confidence: s.confidence,
       }));
-
       await supabase.from("scorer_predictions").insert(scorerInserts);
     }
 
@@ -310,7 +413,6 @@ export default function Predict() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
-        {/* Tabs */}
         <div className="flex gap-2 border-b">
           <button onClick={() => setActiveTab("match")} className={`pb-2 px-4 text-sm font-medium border-b-2 transition-colors ${activeTab === "match" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
             <Target className="w-4 h-4 inline mr-1" />
@@ -324,69 +426,135 @@ export default function Predict() {
 
         {activeTab === "match" && (
           <>
-            {/* Import API */}
-            <ApiMatchSelector
-              onLoadMatch={(data) => {
-                setHomeTeam(data.homeTeam);
-                setAwayTeam(data.awayTeam);
-                if (data.homeForm.goalsScored.length > 0) {
-                  setHomeGoalsScored(data.homeForm.goalsScored.join(","));
-                  setHomeGoalsConceded(data.homeForm.goalsConceded.join(","));
-                }
-                if (data.awayForm.goalsScored.length > 0) {
-                  setAwayGoalsScored(data.awayForm.goalsScored.join(","));
-                  setAwayGoalsConceded(data.awayForm.goalsConceded.join(","));
-                }
-                // Extraire xG depuis les stats si disponibles
-                if (data.homeStats?.goals?.for?.average?.home) {
-                  setHomexG(data.homeStats.goals.for.average.home);
-                  setHomexGA(data.homeStats.goals.against.average.home);
-                }
-                if (data.awayStats?.goals?.for?.average?.away) {
-                  setAwayxG(data.awayStats.goals.for.average.away);
-                  setAwayxGA(data.awayStats.goals.against.average.away);
-                }
-                // Charger les joueurs pour le module buteurs
-                const homeScorersList = data.homePlayers
-                  ?.filter((p: any) => ["F", "M"].includes(p.player?.position?.[0]))
-                  ?.slice(0, 5)
-                  ?.map((p: any) => ({
-                    name: p.player.name,
-                    xG: p.statistics?.[0]?.goals?.total
-                      ? p.statistics[0].goals.total / Math.max(p.statistics[0].games?.appearences || 1, 1)
-                      : 0.2,
-                    shots: p.statistics?.[0]?.shots?.total || 0,
-                    shotsOnTarget: p.statistics?.[0]?.shots?.on || 0,
-                    minutesPlayed: p.statistics?.[0]?.games?.minutes || 0,
-                    goalsScored: p.statistics?.[0]?.goals?.total || 0,
-                    isStarter: (p.statistics?.[0]?.games?.lineups || 0) > 5,
-                    isPenaltyTaker: false,
-                    isInjured: false,
-                  })) || [];
+            {/* API Import */}
+            <Card className="border-blue-200 bg-blue-50/30">
+              <CardHeader>
+                <CardTitle className="text-lg flex items-center gap-2">
+                  <Zap className="w-5 h-5 text-yellow-500" />
+                  Import automatique via API-Football
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Championnat</label>
+                  <select
+                    value={leagueId}
+                    onChange={(e) => setLeagueId(Number(e.target.value))}
+                    className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    {POPULAR_LEAGUES.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name} ({l.country})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                const awayScorersList = data.awayPlayers
-                  ?.filter((p: any) => ["F", "M"].includes(p.player?.position?.[0]))
-                  ?.slice(0, 5)
-                  ?.map((p: any) => ({
-                    name: p.player.name,
-                    xG: p.statistics?.[0]?.goals?.total
-                      ? p.statistics[0].goals.total / Math.max(p.statistics[0].games?.appearences || 1, 1)
-                      : 0.2,
-                    shots: p.statistics?.[0]?.shots?.total || 0,
-                    shotsOnTarget: p.statistics?.[0]?.shots?.on || 0,
-                    minutesPlayed: p.statistics?.[0]?.games?.minutes || 0,
-                    goalsScored: p.statistics?.[0]?.goals?.total || 0,
-                    isStarter: (p.statistics?.[0]?.games?.lineups || 0) > 5,
-                    isPenaltyTaker: false,
-                    isInjured: false,
-                  })) || [];
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Équipe domicile</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={homeQuery}
+                        onChange={(e) => setHomeQuery(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && searchHomeTeam()}
+                        placeholder="PSG..."
+                        className="flex-1 h-10 rounded-md border border-input bg-background px-3 text-sm"
+                      />
+                      <Button type="button" size="sm" onClick={searchHomeTeam}>
+                        <Search className="w-4 h-4" />
+                      </Button>
+                    </div>
+                    {homeResults.length > 0 && (
+                      <div className="border rounded-md bg-background max-h-32 overflow-y-auto">
+                        {homeResults.map((t: any) => (
+                          <button
+                            key={t.id}
+                            onClick={() => { setSelectedHome(t); setHomeResults([]); }}
+                            className={`w-full text-left px-3 py-2 text-sm hover:bg-muted flex items-center gap-2 ${selectedHome?.id === t.id ? "bg-blue-50" : ""}`}
+                          >
+                            <img src={t.logo} alt="" className="w-5 h-5" />
+                            {t.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {selectedHome && (
+                      <Badge variant="default" className="mt-1">
+                        <img src={selectedHome.logo} alt="" className="w-3 h-3 mr-1" />
+                        {selectedHome.name}
+                      </Badge>
+                    )}
+                  </div>
 
-                if (homeScorersList.length > 0) setHomeScorers(homeScorersList);
-                if (awayScorersList.length > 0) setAwayScorers(awayScorersList);
-              }}
-            />
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Équipe extérieur</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={awayQuery}
+                        onChange={(e) => setAwayQuery(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && searchAwayTeam()}
+                        placeholder="Marseille..."
+                        className="flex-1 h-10 rounded-md border border-input bg-background px-3 text-sm"
+                      />
+                      <Button type="button" size="sm" onClick={searchAwayTeam}>
+                        <Search className="w-4 h-4" />
+                      </Button>
+                    </div>
+                    {awayResults.length > 0 && (
+                      <div className="border rounded-md bg-background max-h-32 overflow-y-auto">
+                        {awayResults.map((t: any) => (
+                          <button
+                            key={t.id}
+                            onClick={() => { setSelectedAway(t); setAwayResults([]); }}
+                            className={`w-full text-left px-3 py-2 text-sm hover:bg-muted flex items-center gap-2 ${selectedAway?.id === t.id ? "bg-blue-50" : ""}`}
+                          >
+                            <img src={t.logo} alt="" className="w-5 h-5" />
+                            {t.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {selectedAway && (
+                      <Badge variant="secondary" className="mt-1">
+                        <img src={selectedAway.logo} alt="" className="w-3 h-3 mr-1" />
+                        {selectedAway.name}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
 
-            {/* Teams */}
+                {apiError && (
+                  <div className="text-sm text-red-600 bg-red-50 p-3 rounded-lg">{apiError}</div>
+                )}
+
+                <Button
+                  onClick={loadMatchData}
+                  disabled={!selectedHome || !selectedAway || apiLoading}
+                  className="w-full"
+                  size="lg"
+                >
+                  {apiLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                      Chargement...
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="w-4 h-4 mr-2" />
+                      Charger les stats automatiquement
+                    </>
+                  )}
+                </Button>
+
+                <p className="text-xs text-muted-foreground">
+                  Nécessite une clé API-Football configurée dans les variables d'environnement.
+                </p>
+              </CardContent>
+            </Card>
+
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg flex items-center gap-2">
@@ -418,7 +586,6 @@ export default function Predict() {
               </CardContent>
             </Card>
 
-            {/* Form */}
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg flex items-center gap-2">
@@ -449,7 +616,6 @@ export default function Predict() {
               </CardContent>
             </Card>
 
-            {/* Advanced toggle */}
             <button onClick={() => setShowAdvanced(!showAdvanced)} className="flex items-center gap-2 text-sm font-medium text-primary hover:underline">
               {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               Options avancées (xG, blessures, cotes)
@@ -457,7 +623,6 @@ export default function Predict() {
 
             {showAdvanced && (
               <>
-                {/* xG */}
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-lg">xG saison (optionnel mais recommandé)</CardTitle>
@@ -483,7 +648,6 @@ export default function Predict() {
                   </CardContent>
                 </Card>
 
-                {/* Odds */}
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-lg">Cotes bookmaker (pour détecter les value bets)</CardTitle>
@@ -517,7 +681,6 @@ export default function Predict() {
                   </CardContent>
                 </Card>
 
-                {/* Injuries */}
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-lg flex items-center gap-2">
@@ -590,7 +753,6 @@ export default function Predict() {
           </Card>
         )}
 
-        {/* Results */}
         {prediction && (
           <div className="space-y-6 pt-4 border-t">
             <div className="flex items-center justify-between">
@@ -598,7 +760,6 @@ export default function Predict() {
               <Badge variant="outline">Confiance: {prediction.confidenceScore}%</Badge>
             </div>
 
-            {/* 1X2 */}
             <Card>
               <CardHeader><CardTitle className="text-lg">1X2 - Résultat final</CardTitle></CardHeader>
               <CardContent>
@@ -622,7 +783,6 @@ export default function Predict() {
               </CardContent>
             </Card>
 
-            {/* Over/Under & BTTS */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Card>
                 <CardHeader><CardTitle className="text-lg">Over/Under</CardTitle></CardHeader>
@@ -670,7 +830,6 @@ export default function Predict() {
               </Card>
             </div>
 
-            {/* Top scores */}
             <Card>
               <CardHeader><CardTitle className="text-lg">Scores les plus probables</CardTitle></CardHeader>
               <CardContent>
@@ -685,7 +844,6 @@ export default function Predict() {
               </CardContent>
             </Card>
 
-            {/* Value bets */}
             {prediction.valueBets && prediction.valueBets.length > 0 && (
               <Card className="border-green-300 bg-green-50/50">
                 <CardHeader>
@@ -716,7 +874,6 @@ export default function Predict() {
               </Card>
             )}
 
-            {/* Scorer predictions */}
             {scorerPredictions.length > 0 && (
               <Card className="border-purple-300">
                 <CardHeader>
