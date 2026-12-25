@@ -1,68 +1,38 @@
-# Guide API-Football - Sport Analytics Pro
+# Guide API-Football — Sport Analytics Pro
 
-## Qu'est-ce que API-Football ?
+## Sécurité de la clé API
 
-API-Football est une API qui fournit des données football en temps réel :
-- Stats d'équipes (buts, xG, forme, classement)
-- Stats de joueurs (buts, xG, tirs, minutes)
-- Matchs du jour et à venir
-- Cotes bookmaker (avec certains plans)
+Le navigateur ne doit jamais recevoir la clé API-Football. Le projet utilise désormais la fonction serveur `api/football.ts` comme proxy same-origin, protégé par une session Supabase valide.
 
-## Comment obtenir une clé API
+Dans Vercel → Project → Settings → Environment Variables, ajoute :
 
-1. Va sur https://www.api-football.com
-2. Clique sur **Pricing** ou **Get API Key**
-3. Choisis un plan :
-   - **Free** : 100 requêtes/jour (limité mais suffisant pour tester)
-   - **Pro** : ~19€/mois pour 7500 requêtes/jour (recommandé pour usage régulier)
-4. Crée un compte et récupère ta clé API
+- `API_FOOTBALL_KEY` : ta clé API-Football (type Secret, Production et Preview selon tes besoins).
+- `VITE_SUPABASE_URL` : URL du projet Supabase.
+- `VITE_SUPABASE_ANON_KEY` : clé publique anon/publishable Supabase.
 
-## Configurer l'API dans le projet
+La clé `API_FOOTBALL_KEY` ne doit pas commencer par `VITE_`. Supprime l'ancienne variable `VITE_API_FOOTBALL_KEY` de Vercel pour qu'elle ne soit pas exposée dans le bundle navigateur, puis redéploie le projet.
 
-1. Dans le fichier `.env` à la racine du projet, ajoute :
+## Données récupérées
 
-```
-VITE_API_FOOTBALL_KEY=ta-cle-api-ici
-```
+L'import automatique essaie de récupérer :
+- Les cinq derniers matchs terminés dans la compétition sélectionnée.
+- Les buts marqués/encaissés et un Elo interne estimé à partir des résultats de saison.
+- Les statistiques de saison disponibles.
+- Les xG/xGA par match lorsque la couverture les expose, agrégés sur les 20 derniers matchs au maximum.
+- Les joueurs, minutes, apparitions, buts, tirs et xG individuels lorsque l'API les fournit.
+- Les penalties de saison lorsque le endpoint les expose.
+- Les blessures lorsque l'abonnement et la compétition permettent d'y accéder.
 
-2. Redémarre le serveur de développement (`npm run dev`)
+Les buts par match ne sont jamais présentés comme des xG. Les xG d'équipe sont lus dans les statistiques de fixture lorsque l'API les expose ; l'échantillon est limité aux 20 derniers matchs et ne représente pas nécessairement toute la saison. Si l'API ne fournit pas les xG, le moteur utilise la forme de buts réelle avec un avertissement.
 
-3. Sur Vercel, ajoute aussi la variable :
-   - Va dans **Settings > Environment Variables**
-   - Ajoute `VITE_API_FOOTBALL_KEY` avec ta clé
-   - Redéploie
+## Compétitions
 
-## Comment ça marche dans le site
+Le sélecteur charge le catalogue des compétitions courantes d'API-Football. Le catalogue API-Football n'est pas une liste garantie des compétitions ouvertes par Winamax : les marchés et cotes doivent être vérifiés sur Winamax.
 
-### Import automatique des stats
+## Développement local
 
-1. Va sur **Nouvelle prédiction**
-2. En haut de page, tu vois la section **"Import automatique via API-Football"**
-3. Sélectionne le championnat (Ligue 1, Premier League, etc.)
-4. Tape le nom de l'équipe domicile et clique sur la loupe
-5. Sélectionne l'équipe dans la liste
-6. Fais de même pour l'équipe extérieur
-7. Clique sur **"Charger les stats automatiquement"**
+Le proxy est une fonction Vercel. Pour la tester localement, utiliser Vercel CLI (`vercel dev`) avec `API_FOOTBALL_KEY` défini dans l'environnement serveur. Un simple `vite dev` ne lance pas automatiquement les fonctions serverless.
 
-### Ce qui se charge automatiquement
+## Limites
 
-- Forme des 5 derniers matchs (buts marqués/encaissés)
-- Stats de la saison (buts moyens, xG si disponible)
-- Liste des joueurs avec leurs stats (pour le module buteurs)
-
-### Limites de l'API gratuite
-
-- 100 requêtes/jour maximum
-- Pas de xG avancé (xG n'est pas disponible sur le plan gratuit)
-- Stats basiques uniquement
-
-### Avec le plan Pro
-
-- 7500 requêtes/jour
-- Stats avancées
-- Cotes bookmaker en temps réel
-- Données plus complètes
-
-## Sans clé API
-
-Le site fonctionne parfaitement sans clé API. Tu dois juste saisir les stats manuellement dans le formulaire. L'API est un bonus pour automatiser la récupération des données.
+La disponibilité des statistiques, blessures, xG, cotes et événements varie selon la compétition, la saison et le plan API-Football. Les champs indisponibles restent explicitement signalés.

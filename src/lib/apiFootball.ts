@@ -1,21 +1,27 @@
+import { supabase } from "./supabase";
 /**
  * Service API-Football
  * Récupère automatiquement les stats équipes et joueurs
  * Doc: https://www.api-football.com/documentation-v3
  */
 
-const API_KEY = import.meta.env.VITE_API_FOOTBALL_KEY;
-const BASE_URL = "https://v3.football.api-sports.io";
-
-const headers = {
-  "x-rapidapi-host": "v3.football.api-sports.io",
-  "x-rapidapi-key": API_KEY,
-};
-
 async function fetchAPI(endpoint: string) {
-  const res = await fetch(`${BASE_URL}${endpoint}`, { headers });
-  if (!res.ok) throw new Error(`API error: ${res.status}`);
-  return res.json();
+  const url = new URL("/api/football", window.location.origin);
+  const [path, queryString = ""] = endpoint.split("?");
+  url.searchParams.set("endpoint", path.replace(/^\//, ""));
+  new URLSearchParams(queryString).forEach((value, key) => url.searchParams.set(key, value));
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) throw new Error("Connecte-toi pour importer les données API-Football.");
+  const res = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) throw new Error(`API-Football HTTP ${res.status}`);
+  const data = await res.json();
+  if (data.errors && Object.keys(data.errors).length) {
+    throw new Error(`API-Football : ${JSON.stringify(data.errors)}`);
+  }
+  return data;
 }
 
 // ============ ÉQUIPES ============

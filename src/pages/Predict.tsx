@@ -1,14 +1,20 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   generateMatchPrediction,
   predictScorer,
   getTopScores,
+  detectScorerMarketValueBets,
   type MatchContext,
   type PlayerStats,
   type ScorerPrediction,
 } from "../lib/predictionEngine";
-import { autoImportMatch, isApiKeyConfigured, LEAGUE_NAMES } from "../services/apiFootball";
+import {
+  autoImportMatch,
+  LEAGUE_NAMES,
+  loadAvailableLeagues,
+  type LeagueOption,
+} from "../services/apiFootball";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/Card";
@@ -23,13 +29,13 @@ import { Link } from "react-router-dom";
 interface OddsInput {
   homeWin: string; draw: string; awayWin: string;
   over1_5: string; over2_5: string; over3_5: string;
-  under2_5: string; bttsYes: string; bttsNo: string;
+  under2_5: string; bttsYes: string; bttsNo: string; penaltyYes: string; penaltyNo: string;
 }
 
 const defaultOdds: OddsInput = {
   homeWin: "", draw: "", awayWin: "",
   over1_5: "", over2_5: "", over3_5: "",
-  under2_5: "", bttsYes: "", bttsNo: "",
+  under2_5: "", bttsYes: "", bttsNo: "", penaltyYes: "", penaltyNo: "",
 };
 
 export default function Predict() {
@@ -41,6 +47,11 @@ export default function Predict() {
   const [homeTeam, setHomeTeam] = useState("");
   const [awayTeam, setAwayTeam] = useState("");
   const [selectedLeague, setSelectedLeague] = useState(LEAGUE_NAMES[0]);
+  const [leagueOptions, setLeagueOptions] = useState<LeagueOption[]>([]);
+  const [leagueLoading, setLeagueLoading] = useState(false);
+  const [homePenaltiesPerMatch, setHomePenaltiesPerMatch] = useState<number | undefined>();
+  const [awayPenaltiesPerMatch, setAwayPenaltiesPerMatch] = useState<number | undefined>();
+  const [injuriesAvailable, setInjuriesAvailable] = useState(false);
   const [homeElo, setHomeElo] = useState("1500");
   const [awayElo, setAwayElo] = useState("1500");
   const [homeGoals, setHomeGoals] = useState("");
@@ -66,9 +77,31 @@ export default function Predict() {
   const [homePlayers, setHomePlayers] = useState<PlayerStats[]>([]);
   const [awayPlayers, setAwayPlayers] = useState<PlayerStats[]>([]);
   const [scorerPredictions, setScorerPredictions] = useState<ScorerPrediction[]>([]);
+  const [scorerValueBets, setScorerValueBets] = useState<ReturnType<typeof detectScorerMarketValueBets>>([]);
   const [showScorerResults, setShowScorerResults] = useState(false);
 
-  const parseList = (s: string) => s.split(",").map((v) => parseFloat(v.trim())).filter((v) => !isNaN(v));
+  useEffect(() => {
+    let mounted = true;
+    setLeagueLoading(true);
+    loadAvailableLeagues()
+      .then((options) => {
+        if (!mounted || !options.length) return;
+        setLeagueOptions(options);
+        const defaultLeague = options.find((option) => option.id === 61) || options[0];
+        setSelectedLeague((current) =>
+          options.some((option) => option.key === current) ? current : defaultLeague.key
+        );
+      })
+      .catch(() => { if (mounted) setLeagueOptions([]); })
+      .finally(() => { if (mounted) setLeagueLoading(false); });
+    return () => { mounted = false; };
+  }, []);
+
+  const parseList = (s: string) => s.split(",")
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0)
+    .map(Number)
+    .filter((value) => Number.isFinite(value) && value >= 0);
 
   const handleAutoImport = async () => {
     if (!homeTeam || !awayTeam) {
@@ -80,6 +113,7 @@ export default function Predict() {
     setImportSuccess("");
     try {
       const result = await autoImportMatch(selectedLeague, homeTeam, awayTeam);
+      setPrediction(null);
 
       // Remplir la forme
       setHomeGoals(result.homeStats.form.goalsScored.join(","));
@@ -88,18 +122,33 @@ export default function Predict() {
       setAwayConceded(result.awayStats.form.goalsConceded.join(","));
       setHomeElo(String(result.homeStats.elo));
       setAwayElo(String(result.awayStats.elo));
-
-      // Remplir xG saison
-      if (result.homeStats.xGSeason) setHomexG(String(result.homeStats.xGSeason));
-      if (result.homeStats.xGASeason) setHomexGA(String(result.homeStats.xGASeason));
-      if (result.awayStats.xGSeason) setAwayxG(String(result.awayStats.xGSeason));
-      if (result.awayStats.xGASeason) setAwayxGA(String(result.awayStats.xGASeason));
+      setHomexG(result.homeStats.xGSeason !== undefined ? String(result.homeStats.xGSeason) : "");
+      setHomexGA(result.homeStats.xGASeason !== undefined ? String(result.homeStats.xGASeason) : "");
+      setAwayxG(result.awayStats.xGSeason !== undefined ? String(result.awayStats.xGSeason) : "");
+      setAwayxGA(result.awayStats.xGASeason !== undefined ? String(result.awayStats.xGASeason) : "");
+      setHomeInjuries({
+        keyOut: String(result.homeInjuries.keyPlayersOut),
+        topScorerOut: result.homeInjuries.topScorerOut,
+        gkOut: result.homeInjuries.goalkeeperOut,
+      });
+      setAwayInjuries({
+        keyOut: String(result.awayInjuries.keyPlayersOut),
+        topScorerOut: result.awayInjuries.topScorerOut,
+        gkOut: result.awayInjuries.goalkeeperOut,
+      });
+      setHomePenaltiesPerMatch(result.homeStats.penaltiesPerMatch);
+      setAwayPenaltiesPerMatch(result.awayStats.penaltiesPerMatch);
+      setInjuriesAvailable(result.injuriesAvailable);
+      // Les xG proviennent des statistiques de match lorsque l'API les expose.
+      // Les buts/match restent séparés et ne remplacent jamais un xG manquant.
 
       // Remplir les joueurs
-      setHomePlayers(result.homePlayers.map(p => ({ ...p })));
-      setAwayPlayers(result.awayPlayers.map(p => ({ ...p })));
-
-      setImportSuccess(`Import réussi ! ${result.homePlayers.length} joueurs ${result.homeTeam} + ${result.awayPlayers.length} joueurs ${result.awayTeam}`);
+      setHomePlayers(result.homePlayers.map((player) => ({ ...player })));
+      setAwayPlayers(result.awayPlayers.map((player) => ({ ...player })));
+      setScorerPredictions([]);
+      setScorerValueBets([]);
+      setShowScorerResults(false);
+      setImportSuccess(`Import réussi : ${result.homePlayers.length} joueurs ${result.homeTeam} et ${result.awayPlayers.length} joueurs ${result.awayTeam}. ${result.warnings.join(" ")}`);
     } catch (err: any) {
       setImportError(err.message || "Erreur lors de l'import");
     } finally {
@@ -133,6 +182,9 @@ export default function Predict() {
           topScorerOut: awayInjuries.topScorerOut,
           goalkeeperOut: awayInjuries.gkOut,
         },
+        homePenaltiesPerMatch,
+        awayPenaltiesPerMatch,
+        injuryDataAvailable: injuriesAvailable,
         homexGSeason: homexG ? parseFloat(homexG) : undefined,
         awayxGSeason: awayxG ? parseFloat(awayxG) : undefined,
         homexGASeason: homexGA ? parseFloat(homexGA) : undefined,
@@ -149,6 +201,8 @@ export default function Predict() {
         under2_5: odds.under2_5 ? parseFloat(odds.under2_5) : undefined,
         bttsYes: odds.bttsYes ? parseFloat(odds.bttsYes) : undefined,
         bttsNo: odds.bttsNo ? parseFloat(odds.bttsNo) : undefined,
+        penaltyYes: odds.penaltyYes ? parseFloat(odds.penaltyYes) : undefined,
+        penaltyNo: odds.penaltyNo ? parseFloat(odds.penaltyNo) : undefined,
       };
 
       const result = generateMatchPrediction(context, oddsObj);
@@ -159,8 +213,8 @@ export default function Predict() {
 
   const addPlayer = (isHome: boolean) => {
     const newPlayer: PlayerStats = {
-      name: "", xG: 0.3, shots: 2, shotsOnTarget: 1,
-      minutesPlayed: 80, goalsScored: 2, isStarter: true,
+      name: "", xG: 0, shots: 0, shotsOnTarget: 0,
+      minutesPlayed: 0, goalsScored: 0, gamesPlayed: 0, isStarter: false,
       isPenaltyTaker: false, isInjured: false,
     };
     if (isHome) setHomePlayers([...homePlayers, newPlayer]);
@@ -182,15 +236,24 @@ export default function Predict() {
     if (!prediction) return;
     const allPreds: ScorerPrediction[] = [];
     for (const p of homePlayers) {
-      if (!p.name || p.isInjured) continue;
-      allPreds.push(predictScorer(p, prediction.expectedHomeGoals, parseFloat(awayxGA || "1.2") || 1.2, true));
+      if (!p.name.trim()) continue;
+      allPreds.push(predictScorer(p, prediction.expectedHomeGoals, parseFloat(awayxGA) || 0, true));
     }
     for (const p of awayPlayers) {
-      if (!p.name || p.isInjured) continue;
-      allPreds.push(predictScorer(p, prediction.expectedAwayGoals, parseFloat(homexGA || "1.2") || 1.2, false));
+      if (!p.name.trim()) continue;
+      allPreds.push(predictScorer(p, prediction.expectedAwayGoals, parseFloat(homexGA) || 0, false));
     }
     allPreds.sort((a, b) => b.probAnytime - a.probAnytime);
     setScorerPredictions(allPreds);
+    const scorerOdds = new Map<string, { anytime?: number; first?: number; brace?: number }>();
+    [...homePlayers, ...awayPlayers].forEach((player) => {
+      scorerOdds.set(player.name, {
+        anytime: player.anytimeOdds,
+        first: player.firstScorerOdds,
+        brace: player.braceOdds,
+      });
+    });
+    setScorerValueBets(detectScorerMarketValueBets(allPreds, scorerOdds));
     setShowScorerResults(true);
   };
 
@@ -264,24 +327,27 @@ export default function Predict() {
                     Import automatique via API-Football
                   </CardTitle>
                   <CardDescription>
-                    Remplit automatiquement la forme, les stats et les joueurs
+Importe les statistiques disponibles, les joueurs, les absences et les données de penalties
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  {!isApiKeyConfigured() && (
-                    <div className="flex items-start gap-2 p-3 bg-amber-50 rounded-lg text-sm text-amber-800">
-                      <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                      <p>Clé API-Football non configurée. Ajoute VITE_API_FOOTBALL_KEY dans les variables d'environnement Vercel et redéploie.</p>
-                    </div>
-                  )}
+                  <div className="flex items-start gap-2 p-3 bg-blue-50 rounded-lg text-sm text-blue-800">
+                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                    <p>La clé API-Football est appelée côté serveur. Configure API_FOOTBALL_KEY dans Vercel (Secret, sans préfixe VITE_).</p>
+                  </div>
                   <div className="grid grid-cols-3 gap-3">
                     <select
                       className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                       value={selectedLeague}
                       onChange={(e) => setSelectedLeague(e.target.value)}
+                      disabled={leagueLoading}
                     >
-                      {LEAGUE_NAMES.map((l) => (
-                        <option key={l} value={l}>{l}</option>
+                      {(leagueOptions.length ? leagueOptions : LEAGUE_NAMES.map((name) => ({
+                        key: name, id: 0, season: 0, name, country: "Catalogue", type: "Compétition",
+                      }))).map((league) => (
+                        <option key={league.key} value={league.key}>
+                          {league.name} — {league.country} ({league.season || "saison courante"})
+                        </option>
                       ))}
                     </select>
                     <Input placeholder="Équipe domicile" value={homeTeam} onChange={(e) => setHomeTeam(e.target.value)} />
@@ -289,7 +355,7 @@ export default function Predict() {
                   </div>
                   <Button
                     onClick={handleAutoImport}
-                    disabled={importing || !isApiKeyConfigured()}
+                    disabled={importing}
                     variant="outline"
                     className="w-full"
                   >
@@ -303,8 +369,11 @@ export default function Predict() {
                     <div className="p-3 bg-red-50 rounded-lg text-sm text-red-700">{importError}</div>
                   )}
                   {importSuccess && (
-                    <div className="p-3 bg-green-50 rounded-lg text-sm text-green-700">{importSuccess}</div>
+                    <div className="p-3 bg-green-50 rounded-lg text-sm text-green-800 whitespace-pre-line">{importSuccess}</div>
                   )}
+                  <p className="text-xs text-muted-foreground">
+                    Le catalogue provient d'API-Football ; il ne garantit pas que chaque compétition ou marché soit proposé par Winamax. Les cotes Winamax doivent être vérifiées et saisies manuellement.
+                  </p>
                 </CardContent>
               </Card>
 
@@ -328,11 +397,11 @@ export default function Predict() {
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label className="text-sm font-medium mb-1 block">Elo domicile</label>
+                      <label className="text-sm font-medium mb-1 block">Elo interne estimé domicile</label>
                       <Input type="number" value={homeElo} onChange={(e) => setHomeElo(e.target.value)} />
                     </div>
                     <div>
-                      <label className="text-sm font-medium mb-1 block">Elo extérieur</label>
+                      <label className="text-sm font-medium mb-1 block">Elo interne estimé extérieur</label>
                       <Input type="number" value={awayElo} onChange={(e) => setAwayElo(e.target.value)} />
                     </div>
                   </div>
@@ -372,28 +441,31 @@ export default function Predict() {
                 <CardHeader>
                   <CardTitle className="text-base flex items-center gap-2">
                     <TrendingUp className="w-4 h-4" />
-                    xG saison (optionnel mais recommandé)
+                    xG d’équipe (couverture API variable)
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label className="text-xs text-muted-foreground mb-1 block">xG domicile /match</label>
+                      <label className="text-xs text-muted-foreground mb-1 block">xG domicile /match (API si disponible)</label>
                       <Input type="number" step="0.01" value={homexG} onChange={(e) => setHomexG(e.target.value)} placeholder="1.45" />
                     </div>
                     <div>
-                      <label className="text-xs text-muted-foreground mb-1 block">xG extérieur /match</label>
+                      <label className="text-xs text-muted-foreground mb-1 block">xG extérieur /match (API si disponible)</label>
                       <Input type="number" step="0.01" value={awayxG} onChange={(e) => setAwayxG(e.target.value)} placeholder="1.20" />
                     </div>
                     <div>
-                      <label className="text-xs text-muted-foreground mb-1 block">xGA domicile /match</label>
+                      <label className="text-xs text-muted-foreground mb-1 block">xGA domicile /match (API si disponible)</label>
                       <Input type="number" step="0.01" value={homexGA} onChange={(e) => setHomexGA(e.target.value)} placeholder="1.10" />
                     </div>
                     <div>
-                      <label className="text-xs text-muted-foreground mb-1 block">xGA extérieur /match</label>
+                      <label className="text-xs text-muted-foreground mb-1 block">xGA extérieur /match (API si disponible)</label>
                       <Input type="number" step="0.01" value={awayxGA} onChange={(e) => setAwayxGA(e.target.value)} placeholder="1.35" />
                     </div>
                   </div>
+                  <p className="text-xs text-muted-foreground">
+                    Les xG/xGA d'équipe sont calculés depuis les statistiques de match lorsque disponibles, sur un échantillon de 20 rencontres maximum. Ils ne représentent pas toujours toute la saison.
+                  </p>
                 </CardContent>
               </Card>
 
@@ -438,7 +510,7 @@ export default function Predict() {
                 <CardHeader>
                   <CardTitle className="text-base flex items-center gap-2">
                     <Zap className="w-4 h-4" />
-                    Cotes bookmaker (pour détecter les value bets)
+                    Cotes Winamax (saisie manuelle pour détecter les value bets)
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
@@ -452,6 +524,8 @@ export default function Predict() {
                     <Input placeholder="U 2.5" value={odds.under2_5} onChange={(e) => setOdds({ ...odds, under2_5: e.target.value })} />
                     <Input placeholder="BTTS Oui" value={odds.bttsYes} onChange={(e) => setOdds({ ...odds, bttsYes: e.target.value })} />
                     <Input placeholder="BTTS Non" value={odds.bttsNo} onChange={(e) => setOdds({ ...odds, bttsNo: e.target.value })} />
+                    <Input placeholder="Penalty Oui" value={odds.penaltyYes} onChange={(e) => setOdds({ ...odds, penaltyYes: e.target.value })} />
+                    <Input placeholder="Penalty Non" value={odds.penaltyNo} onChange={(e) => setOdds({ ...odds, penaltyNo: e.target.value })} />
                   </div>
                 </CardContent>
               </Card>
@@ -477,6 +551,12 @@ export default function Predict() {
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4">
+                      {prediction.warnings?.length > 0 && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                          <p className="font-semibold">Qualité et limites des données</p>
+                          {prediction.warnings.map((warning: string, index: number) => <p key={index}>• {warning}</p>)}
+                        </div>
+                      )}
                       <div className="text-center py-4 bg-muted/50 rounded-lg">
                         <p className="text-sm text-muted-foreground mb-1">Score attendu</p>
                         <p className="text-4xl font-bold">
@@ -509,6 +589,19 @@ export default function Predict() {
                           <ProbBar label="Oui" value={prediction.bttsYesProb} color="bg-purple-500" />
                           <ProbBar label="Non" value={prediction.bttsNoProb} color="bg-gray-500" />
                         </div>
+                      </div>
+
+                      <div className="pt-2 border-t">
+                        <p className="text-sm font-medium mb-2">Penalties (estimation statistique)</p>
+                        {prediction.penaltyYesProb !== undefined ? (
+                          <div className="space-y-2">
+                            <ProbBar label="Au moins un penalty" value={prediction.penaltyYesProb} color="bg-amber-500" />
+                            <ProbBar label="Aucun penalty" value={prediction.penaltyNoProb} color="bg-slate-500" />
+                            <p className="text-xs text-muted-foreground">Estimation fondée sur les penalties par match recensés pour les deux équipes ; ce n'est pas une cote de bookmaker.</p>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">Données de penalties insuffisantes pour calculer une probabilité fiable.</p>
+                        )}
                       </div>
 
                       <div className="pt-2 border-t">
@@ -587,7 +680,7 @@ export default function Predict() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-6">
               {/* Joueurs importés automatiquement */}
-              {homePlayers.length > 0 && (
+              {(homePlayers.length > 0 || awayPlayers.length > 0) && (
                 <div className="p-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-800 flex items-center gap-2">
                   <Zap className="w-4 h-4" />
                   {homePlayers.length + awayPlayers.length} joueurs importés automatiquement. Vérifie les infos et ajuste si besoin.
@@ -614,13 +707,23 @@ export default function Predict() {
                         <Input placeholder="Nom du joueur" className="flex-1" value={p.name} onChange={(e) => updatePlayer(true, i, "name", e.target.value)} />
                         <Button variant="destructive" size="sm" onClick={() => removePlayer(true, i)}>×</Button>
                       </div>
+                      <Input type="number" step="0.01" min="1.01" placeholder="Cote Winamax buteur (facultatif)" value={p.anytimeOdds ?? ""} onChange={(e) => updatePlayer(true, i, "anytimeOdds", e.target.value ? Number(e.target.value) : undefined)} />
+                      <div className="grid grid-cols-2 gap-2">
+                        <Input type="number" step="0.01" min="1.01" placeholder="Cote 1er buteur" value={p.firstScorerOdds ?? ""} onChange={(e) => updatePlayer(true, i, "firstScorerOdds", e.target.value ? Number(e.target.value) : undefined)} />
+                        <Input type="number" step="0.01" min="1.01" placeholder="Cote 2+ buts" value={p.braceOdds ?? ""} onChange={(e) => updatePlayer(true, i, "braceOdds", e.target.value ? Number(e.target.value) : undefined)} />
+                      </div>
                       <div className="grid grid-cols-3 gap-2">
                         <Input type="number" step="0.01" placeholder="xG/match" value={p.xG || ""} onChange={(e) => updatePlayer(true, i, "xG", parseFloat(e.target.value) || 0)} />
                         <Input type="number" placeholder="Tirs/match" value={p.shots || ""} onChange={(e) => updatePlayer(true, i, "shots", parseFloat(e.target.value) || 0)} />
                         <Input type="number" placeholder="Min/match" value={p.minutesPlayed || ""} onChange={(e) => updatePlayer(true, i, "minutesPlayed", parseFloat(e.target.value) || 0)} />
                       </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <Input type="number" placeholder="Buts" value={p.goalsScored} onChange={(e) => updatePlayer(true, i, "goalsScored", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" step="0.1" placeholder="Tirs cadrés/m" value={p.shotsOnTarget} onChange={(e) => updatePlayer(true, i, "shotsOnTarget", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" placeholder="Apparitions" value={p.gamesPlayed || ""} onChange={(e) => updatePlayer(true, i, "gamesPlayed", parseFloat(e.target.value) || 0)} />
+                      </div>
                       <div className="flex gap-4 text-sm">
-                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isStarter} onChange={(e) => updatePlayer(true, i, "isStarter", e.target.checked)} /> Titulaire</label>
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isStarter} onChange={(e) => updatePlayer(true, i, "isStarter", e.target.checked)} /> Titulaire probable</label>
                         <label className="flex items-center gap-1"><input type="checkbox" checked={p.isPenaltyTaker} onChange={(e) => updatePlayer(true, i, "isPenaltyTaker", e.target.checked)} /> Penalty</label>
                         <label className="flex items-center gap-1"><input type="checkbox" checked={p.isInjured} onChange={(e) => updatePlayer(true, i, "isInjured", e.target.checked)} /> Blessé</label>
                       </div>
@@ -652,13 +755,23 @@ export default function Predict() {
                         <Input placeholder="Nom du joueur" className="flex-1" value={p.name} onChange={(e) => updatePlayer(false, i, "name", e.target.value)} />
                         <Button variant="destructive" size="sm" onClick={() => removePlayer(false, i)}>×</Button>
                       </div>
+                      <Input type="number" step="0.01" min="1.01" placeholder="Cote Winamax buteur (facultatif)" value={p.anytimeOdds ?? ""} onChange={(e) => updatePlayer(false, i, "anytimeOdds", e.target.value ? Number(e.target.value) : undefined)} />
+                      <div className="grid grid-cols-2 gap-2">
+                        <Input type="number" step="0.01" min="1.01" placeholder="Cote 1er buteur" value={p.firstScorerOdds ?? ""} onChange={(e) => updatePlayer(false, i, "firstScorerOdds", e.target.value ? Number(e.target.value) : undefined)} />
+                        <Input type="number" step="0.01" min="1.01" placeholder="Cote 2+ buts" value={p.braceOdds ?? ""} onChange={(e) => updatePlayer(false, i, "braceOdds", e.target.value ? Number(e.target.value) : undefined)} />
+                      </div>
                       <div className="grid grid-cols-3 gap-2">
                         <Input type="number" step="0.01" placeholder="xG/match" value={p.xG || ""} onChange={(e) => updatePlayer(false, i, "xG", parseFloat(e.target.value) || 0)} />
                         <Input type="number" placeholder="Tirs/match" value={p.shots || ""} onChange={(e) => updatePlayer(false, i, "shots", parseFloat(e.target.value) || 0)} />
                         <Input type="number" placeholder="Min/match" value={p.minutesPlayed || ""} onChange={(e) => updatePlayer(false, i, "minutesPlayed", parseFloat(e.target.value) || 0)} />
                       </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <Input type="number" placeholder="Buts" value={p.goalsScored} onChange={(e) => updatePlayer(false, i, "goalsScored", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" step="0.1" placeholder="Tirs cadrés/m" value={p.shotsOnTarget} onChange={(e) => updatePlayer(false, i, "shotsOnTarget", parseFloat(e.target.value) || 0)} />
+                        <Input type="number" placeholder="Apparitions" value={p.gamesPlayed || ""} onChange={(e) => updatePlayer(false, i, "gamesPlayed", parseFloat(e.target.value) || 0)} />
+                      </div>
                       <div className="flex gap-4 text-sm">
-                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isStarter} onChange={(e) => updatePlayer(false, i, "isStarter", e.target.checked)} /> Titulaire</label>
+                        <label className="flex items-center gap-1"><input type="checkbox" checked={p.isStarter} onChange={(e) => updatePlayer(false, i, "isStarter", e.target.checked)} /> Titulaire probable</label>
                         <label className="flex items-center gap-1"><input type="checkbox" checked={p.isPenaltyTaker} onChange={(e) => updatePlayer(false, i, "isPenaltyTaker", e.target.checked)} /> Penalty</label>
                         <label className="flex items-center gap-1"><input type="checkbox" checked={p.isInjured} onChange={(e) => updatePlayer(false, i, "isInjured", e.target.checked)} /> Blessé</label>
                       </div>
@@ -697,6 +810,17 @@ export default function Predict() {
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-3">
+                      {scorerValueBets.length > 0 && (
+                        <div className="rounded-lg border border-green-200 bg-green-50 p-3">
+                          <p className="font-semibold text-sm text-green-800 mb-2">Value bets buteurs détectées</p>
+                          {scorerValueBets.map((bet) => (
+                            <div key={bet.player} className="flex items-center justify-between text-sm text-green-900">
+                              <span>{bet.player} · {bet.market} — {bet.prob}%</span>
+                              <span>@{bet.odds} · +{bet.edge}%</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       {scorerPredictions.map((sp, i) => (
                         <div key={i} className={`p-3 rounded-lg border ${sp.probAnytime >= 40 ? "bg-purple-50 border-purple-200" : sp.probAnytime >= 25 ? "bg-blue-50 border-blue-200" : "bg-muted/30 border-muted"}`}>
                           <div className="flex items-center justify-between mb-2">

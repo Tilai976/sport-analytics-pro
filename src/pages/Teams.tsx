@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/Card";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
 import { Badge } from "../components/ui/Badge";
-import { ArrowLeft, Plus, Users, Star, TrendingUp } from "lucide-react";
+import { ArrowLeft, Plus, Users, Star } from "lucide-react";
 import { Link } from "react-router-dom";
 
 interface TeamData {

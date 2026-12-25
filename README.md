@@ -1,113 +1,86 @@
-# Sport Analytics Pro v2.0
+# Sport Analytics Pro
 
-Dashboard d'analyse sportive personnel avec moteur de prédiction Poisson-xG-Elo et module buteurs.
+Application privée d'analyse footballistique construite avec React, TypeScript, Vite, Supabase et API-Football.
 
-## Fonctionnalités
+## Fonctionnalités présentes
 
-- **Moteur Poisson-xG-Elo v2** : prédiction des résultats avec xG, Elo, forme pondérée, blessures
-- **Module buteurs** : probabilité de marquer par joueur (anytime, premier but, brace)
-- **Détection value bets** : comparaison automatique avec les cotes bookmaker
-- **Scores probables** : top 5 des scores les plus probables
-- **Sauvegarde** : historique des prédictions dans Supabase
-- **Authentification** : connexion/inscription via Supabase Auth
+- Import des compétitions courantes disponibles dans le catalogue API-Football.
+- Import des équipes, cinq derniers matchs, statistiques de saison et joueurs.
+- Récupération des xG/xGA par match lorsque la couverture API-Football les expose (échantillon des 20 derniers matchs au maximum).
+- Récupération des absences et statistiques de penalties lorsque les endpoints et le plan API le permettent.
+- Moteur Poisson avec pondération forme/xG, ajustement Elo et absences.
+- Probabilités 1X2, Over/Under, BTTS et scores exacts les plus probables.
+- Module buteurs : anytime, premier buteur, brace (2+ buts), et comparaison des cotes saisies.
+- Estimation indicative d'au moins un penalty lorsque les données de penalties sont disponibles.
+- Détection de Value Bets selon les seuils du cahier des charges.
+- Connexion Supabase ; le formulaire d'inscription publique est retiré.
 
-## Stack technique
+## Stack
 
-- React 18 + TypeScript + Vite
+- React 18, TypeScript, Vite, React Router
 - Tailwind CSS
-- Supabase (Auth + Database)
-- Recharts (graphiques)
-- Lucide React (icônes)
+- Supabase Auth et Database
+- API-Football v3 via une fonction serveur Vercel
+- Recharts et Lucide React
+
+## Variables d'environnement
+
+### Vercel
+
+Configure les variables suivantes dans Project → Settings → Environment Variables :
+
+| Nom | Type | Usage |
+|---|---|---|
+| `VITE_SUPABASE_URL` | Config | URL publique Supabase |
+| `VITE_SUPABASE_ANON_KEY` | Config/Secret selon l'interface | Clé publique anon/publishable Supabase |
+| `API_FOOTBALL_KEY` | Secret | Clé privée API-Football côté serveur |
+
+**Important :** supprime l'ancienne variable `VITE_API_FOOTBALL_KEY`. Une variable préfixée `VITE_` peut être exposée dans le bundle navigateur. La nouvelle clé doit être nommée exactement `API_FOOTBALL_KEY`, sans préfixe `VITE_`.
+
+La fonction `api/football.ts` vérifie la session Supabase avant de transmettre une requête à API-Football. Elle limite également les endpoints accessibles.
+
+### Développement local
+
+Copie `.env.example` vers `.env` et renseigne les valeurs. Pour tester la fonction serveur API-Football localement, utilise Vercel CLI (`vercel dev`) : `npm run dev` lance Vite uniquement et ne lance pas `/api/football`.
+
+## Base Supabase
+
+L'archive reçue ne contient pas la migration initiale qui crée les tables `teams`, `matches` et `predictions`. Le projet suppose que le schéma de base existe déjà dans le projet Supabase associé.
+
+La migration `supabase/migrations/002_scorers.sql` est la migration consolidée du module buteurs. Avant de l'exécuter sur un projet existant, vérifie l'historique des migrations et l'existence des tables `teams` et `predictions`. Ne l'exécute pas à l'aveugle en production.
+
+Pour rendre l'accès réellement privé, désactive aussi dans Supabase → Authentication → Settings l'option **Allow new users to sign up**. Le retrait du bouton dans le front-end ne remplace pas ce réglage serveur.
+
+## Moteur de calcul
+
+Les formules et limites sont détaillées dans `MODEL_SPEC.md`.
+
+- Forme récente : moyenne pondérée des cinq derniers matchs, du poids 1,00 au poids 1,50.
+- Attaque et défense pondérées : 40 % forme récente + 60 % xG/xGA disponibles.
+- Buts attendus : moyennes globales domicile 1,55 et extérieur 1,18 ; avantage domicile +0,35.
+- Elo : 0,30 but par tranche de 200 points d'écart.
+- Absences : meilleur buteur -0,30 ; joueur clé -0,08 ; gardien absent +0,50 but attendu pour l'adversaire.
+- Simulation de Poisson et agrégation des marchés.
+- Buteurs : formule xG ajusté, bonus penalty de 12 points de probabilité, premier buteur = 35 % de la probabilité anytime, brace via Poisson.
+- Value Bet : edge = probabilité prédite - probabilité implicite (1/cote), seuil de détection supérieur à 5 %.
+
+## Limites à connaître
+
+- API-Football ne fournit pas tous les indicateurs pour toutes les compétitions. Une donnée absente reste absente et produit un avertissement.
+- Les xG d'équipe sont agrégés sur les 20 derniers matchs couverts au maximum ; ce n'est pas nécessairement l'intégralité de la saison.
+- Les titulaires déduits des statistiques de saison sont des titulaires probables, pas les compositions officielles. Vérifie les lineups officiels avant le match.
+- Les blessures peuvent être indisponibles selon le plan et la compétition.
+- Les penalties sont estimés à partir des fréquences de penalties des équipes ; cette approximation ne remplace pas un modèle détaillé des fautes dans la surface.
+- Les cotes Winamax sont saisies manuellement dans cette version. Le catalogue API-Football ne constitue pas une liste garantie des marchés Winamax.
+- Le calcul du dernier buteur n'est pas activé : le cahier des charges transmis fournit une formule pour le premier buteur, mais pas de modèle temporel validé pour le dernier buteur.
 
 ## Installation
 
-### 1. Prérequis
-
-- Node.js 18+
-- Un compte [Supabase](https://supabase.com)
-- (Optionnel) Un compte [API-Football](https://www.api-football.com) pour les données automatiques
-
-### 2. Cloner et installer
-
 ```bash
-git clone <repo>
-cd sport-analytics-dashboard-v2
-npm install
+npm ci
+npm run build
 ```
 
-### 3. Configurer Supabase
+Pour un déploiement Vercel, connecte le dépôt GitHub, configure les trois variables ci-dessus et déploie la branche `main`.
 
-1. Crée un projet sur [supabase.com](https://supabase.com)
-2. Va dans **SQL Editor > New query**
-3. Copie-colle le contenu de `supabase/migrations/001_init.sql` (du v1) puis exécute
-4. Copie-colle le contenu de `supabase/migrations/002_scorers.sql` puis exécute
-5. Va dans **Project Settings > API** et récupère :
-   - `URL` → `VITE_SUPABASE_URL`
-   - `anon public` → `VITE_SUPABASE_ANON_KEY`
-
-### 4. Configurer les variables d'environnement
-
-```bash
-cp .env.example .env
-```
-
-Remplis le fichier `.env` :
-
-```
-VITE_SUPABASE_URL=https://votre-projet.supabase.co
-VITE_SUPABASE_ANON_KEY=votre-cle-anon
-VITE_API_FOOTBALL_KEY=votre-cle-api-football  # optionnel
-```
-
-### 5. Lancer en local
-
-```bash
-npm run dev
-```
-
-Ouvre http://localhost:5173 dans ton navigateur.
-
-### 6. Déployer sur Vercel
-
-1. Pousse le code sur GitHub
-2. Connecte ton repo sur [vercel.com](https://vercel.com)
-3. Ajoute les variables d'environnement dans Vercel (mêmes que dans `.env`)
-4. Déploie
-
-## Utilisation
-
-### Analyse d'un match
-
-1. Va sur **Nouvelle prédiction**
-2. Remplis les noms des équipes et leurs Elo
-3. Entre les buts des 5 derniers matchs (séparés par des virgules)
-4. (Recommandé) Active **Options avancées** et entre les xG saison + cotes bookmaker
-5. Clique sur **Lancer l'analyse**
-
-### Analyse des buteurs
-
-1. Va sur l'onglet **Buteurs**
-2. Ajoute les attaquants de chaque équipe avec leurs stats (xG, minutes, buts sur 10 matchs)
-3. Coche **Pen** si le joueur est tireur de penalty
-4. Lance l'analyse pour voir les probabilités anytime / premier but / brace
-
-### Sources de données xG
-
-- [Understat](https://understat.com) : xG gratuit par joueur et équipe
-- [FBref](https://fbref.com) : stats détaillées
-- [API-Football](https://www.api-football.com) : API payante (~19€/mois)
-
-## Structure du moteur
-
-```
-src/lib/predictionEngine.ts
-  ├── generateMatchPrediction()   # Prédiction match (1X2, O/U, BTTS)
-  ├── predictScorer()             # Probabilité buteur individuel
-  ├── detectValueBets()           # Détection des value bets
-  ├── detectScorerValueBets()     # Value bets buteurs
-  └── getTopScores()              # Scores les plus probables
-```
-
-## Licence
-
-Usage personnel uniquement. Les paris sportifs comportent des risques financiers.
+Usage personnel. Les probabilités sont des estimations statistiques et ne garantissent aucun résultat sportif.

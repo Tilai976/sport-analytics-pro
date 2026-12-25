@@ -8,22 +8,16 @@ import { LogIn, TrendingUp } from "lucide-react";
 export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [isSignUp, setIsSignUp] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const { signIn, signUp } = useAuth();
+  const { signIn } = useAuth();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setLoading(true);
     try {
-      if (isSignUp) {
-        await signUp(email, password);
-        setError("Vérifiez votre email pour confirmer votre compte.");
-      } else {
-        await signIn(email, password);
-      }
+      await signIn(email, password);
     } catch (err: any) {
       setError(err.message || "Une erreur est survenue");
     } finally {
@@ -41,7 +35,7 @@ export default function Login() {
           <div>
             <CardTitle className="text-2xl">Sport Analytics Pro</CardTitle>
             <CardDescription className="mt-2">
-              {isSignUp ? "Crée ton compte pour accéder au dashboard" : "Connecte-toi pour accéder à tes analyses"}
+              Connecte-toi pour accéder à tes analyses privées
             </CardDescription>
           </div>
         </CardHeader>
@@ -62,14 +56,12 @@ export default function Login() {
             )}
             <Button type="submit" className="w-full" size="lg" disabled={loading}>
               <LogIn className="w-4 h-4 mr-2" />
-              {loading ? "Chargement..." : isSignUp ? "Créer le compte" : "Se connecter"}
+              {loading ? "Chargement..." : "Se connecter"}
             </Button>
           </form>
-          <div className="mt-4 text-center">
-            <button onClick={() => { setIsSignUp(!isSignUp); setError(""); }} className="text-sm text-primary hover:underline">
-              {isSignUp ? "Déjà un compte ? Se connecter" : "Pas de compte ? S'inscrire"}
-            </button>
-          </div>
+          <p className="mt-4 text-center text-xs text-muted-foreground">
+            Accès privé — les créations de compte sont désactivées.
+          </p>
         </CardContent>
       </Card>
     </div>
